@@ -250,3 +250,33 @@ def test_the_office_clients_attach_to_the_active_hsrp_core_of_each_office(demo):
         "vrf:dev:waw01-core-01:corp",
         "vrf:dev:zrh01-core-01:corp",
     ]
+
+
+def test_web_to_api_forward_holds_through_virtual_system_1(demo):
+    from hst.analysis_model.compile import compile_model
+    from hst.analysis_model.network import normalize_request_network
+    from hst.assessment.symbolic_evaluation import member_packets
+    from hst.impact.symbolic_walk import walk
+    from hst.symbolic import HeaderSchema, SymbolicManager
+
+    request = replace(_web_to_api(), success="forward")
+    network = demo.network(request)
+    verdict, gaps = _verdict(network, demo.graph, request)
+    if verdict != "holds":
+        (target,) = request.members
+        source = normalize_request_network(network, demo.graph, request, "demo")[target.name]
+        with SymbolicManager(HeaderSchema.ipv4()) as manager:
+            packets = member_packets(manager, request, target)
+            result = walk(compile_model(source, manager, packets.known_fields), packets, request_id="webshop")
+            reasons = sorted(
+                {
+                    (gap.code, gap.state.location if gap.state else None, tuple(gap.reasons))
+                    for gap in result.scoped_gaps
+                    if gap.code == "MODEL_SCOPE_INCOMPLETE"
+                }
+            )
+        contexts = sorted({str(gap[1]).split(":ingress:")[0].removeprefix("routing:") for gap in reasons})
+        pytest.fail(
+            f"verdict={verdict} gaps={gaps}\nreasons={reasons!r}\n"
+            + "\n".join(f"incomplete {ctx}={network.incomplete(ctx)!r}" for ctx in contexts)
+        )
