@@ -1183,9 +1183,9 @@ def rows_to_table(
         for row, ids in zip(rows, nodes[:MAX_ROWS], strict=True):
             row["nodes"] = ids
     if dropped is not None:
-        for row, ids in zip(rows, dropped[:MAX_ROWS], strict=True):
-            if ids is not None:
-                row["dropped"] = ids
+        for row, dropped_ids in zip(rows, dropped[:MAX_ROWS], strict=True):
+            if dropped_ids is not None:
+                row["dropped"] = dropped_ids
     rows = json.loads(json.dumps(rows, default=str))
     return {"columns": keys, "data": rows, "truncated": truncated}
 
