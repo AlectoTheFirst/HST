@@ -1117,6 +1117,16 @@ def _context_platform(row: Mapping[str, Any]) -> str | None:
     return str(raw).strip().lower() if raw else None
 
 
+# The platforms whose static route configuration HST does not collect, normalized as
+# `_observed_rib_afs` normalizes them. The static rows of the complete rib table of such a
+# context are its static routes (`rib.RibInput.observed_tables`).
+_TABLE_ROUTE_PLATFORMS = frozenset({"checkpointgaia", "checkpoint"})
+
+
+def _normalized_platform(platform: str | None) -> str:
+    return str(platform or "").lower().replace("-", "").replace("_", "")
+
+
 def _observed_rib_afs(
     session: Any, device_uid: str, platform: str | None, coverage: str | None
 ) -> list[int] | None:
@@ -1135,7 +1145,7 @@ def _observed_rib_afs(
     if len(entries) != 1:
         return None
     entry = entries[0]
-    raw_platform = str(platform or "").lower().replace("-", "").replace("_", "")
+    raw_platform = _normalized_platform(platform)
     if raw_platform == "apic" or "aci" in raw_platform:
         return []
     table_status = getattr(entry.tables.get("rib"), "status", None)
@@ -1166,6 +1176,11 @@ def _observed_rib_afs(
         if complete("routes6"):
             families.append(6)
         return families
+    if raw_platform in _TABLE_ROUTE_PLATFORMS:
+        # The Gaia section `routes` holds the outcomes of the IPv4 and the IPv6 table reads of
+        # every virtual system (`checkpoint_gateway.normalize_checkpoint_gateway`).
+        routes = entry.sections.get("routes")
+        return [4, 6] if routes is not None and routes.status in _COMPLETE_SECTION else []
     return None
 
 
@@ -1771,6 +1786,14 @@ def read_rib_input(
             _unread_rib_afs(session, str(device_uid), context.get("platform")) if device_uid else []
         )
 
+    observed_tables = frozenset(
+        str(context["uid"])
+        for context in context_list
+        if context.get("device_uid")
+        and rib_coverage.get(str(context["uid"])) == "complete"
+        and _normalized_platform(context.get("platform")) in _TABLE_ROUTE_PLATFORMS
+    )
+
     pbr: list[dict[str, Any]] = []
     for device_uid in sorted({d for d in device_of.values() if d} | pbr_devices):
         by_interface: dict[str, dict[str, Any]] = {}
@@ -1806,6 +1829,7 @@ def read_rib_input(
         observed_rib=observed_rib,
         rib_coverage=rib_coverage,
         observation_gaps=observation_gaps,
+        observed_tables=observed_tables,
         platform=platform,
     )
     # The import is local because proof's public types include RibInput.

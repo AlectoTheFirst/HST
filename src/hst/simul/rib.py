@@ -103,6 +103,9 @@ OTHER = "other"
 VALIDATED = ospf.VALIDATED
 MISMATCH = ospf.MISMATCH
 NOT_OBSERVED = ospf.NOT_OBSERVED
+# The source of a static route that a row of a complete collected rib table supplies
+# (`RibInput.observed_tables`).
+OBSERVED_TABLE = "observed-table"
 NOT_COLLECTED = "not-collected"
 UNRESOLVED = "unresolved-next-hop"
 # The gap kind of a best path that the arrival-order tie-break decided. No
@@ -286,6 +289,10 @@ class RibInput:
     # The external sessions whose supply the caller declares as fixed. A
     # superseded context reports no external-response gap for these sessions.
     fixed_external_sessions: frozenset[str] = frozenset()
+    # The contexts whose complete collected rib table supplies their static routes. HST
+    # collects no static route configuration on their platform. An input that a change
+    # derives holds none (`_replace`).
+    observed_tables: frozenset[str] = frozenset()
     platform: str = platforms.IOSXE
 
 
@@ -421,7 +428,7 @@ def apply_intents(
 
 
 def _replace(inp: RibInput, **changes: Any) -> RibInput:
-    return replace(inp, **changes)
+    return replace(inp, **{"observed_tables": frozenset(), **changes})
 
 
 # --- candidates and the installed table ---------------------------------------------
@@ -1222,6 +1229,12 @@ class _Run:
                 continue
             if not observed:
                 continue
+            if self._observed_table(context_uid):
+                for row in observed:
+                    candidate = self._static_candidate({**row, "context_uid": context_uid}, OBSERVED_TABLE)
+                    if candidate is not None:
+                        _offer(store, candidate)
+                continue
             for row in observed:
                 candidate = self._static_candidate({**row, "context_uid": context_uid}, "observed-static")
                 if candidate is not None:
@@ -1248,6 +1261,17 @@ class _Run:
                 }
             )
         return store
+
+    def _observed_table(self, context_uid: str) -> bool:
+        """Whether the static rows of the collected table of the context are its static routes:
+        the context is in `observed_tables`, its rib table is complete, the change of a what-if
+        does not supersede it, and the table covers every address family of its rows."""
+        if context_uid not in self.inp.observed_tables or context_uid in self.inp.superseded_contexts:
+            return False
+        if self.inp.rib_coverage.get(context_uid) != "complete":
+            return False
+        families = set(self.contexts[context_uid].get("observed_rib_afs") or ())
+        return all(row.get("af") in families for row in self.inp.observed_rib.get(context_uid, ()))
 
     def _access_default(self, context_uid: str, row: Mapping[str, Any]) -> bool:
         return (
@@ -2667,6 +2691,7 @@ def _component_input(inp: RibInput, contexts: set[str]) -> RibInput:
         observation_gaps=context_rows(inp.observation_gaps),
         superseded_contexts=inp.superseded_contexts & contexts,
         fixed_external_sessions=inp.fixed_external_sessions & session_uids,
+        observed_tables=inp.observed_tables & contexts,
         platform=inp.platform,
     )
 

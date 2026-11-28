@@ -39,6 +39,7 @@ from hst.impact.symbolic_walk import DEFAULT_LIMITS, WalkLimits, walk
 from hst.policy.bounds import ChoiceMode
 from hst.policy.compile import PolicyCompiler
 from hst.policy.ir import ExecutionContext
+from hst.simul.rib import OBSERVED_TABLE
 from hst.symbolic import HeaderSchema, PacketSet, SymbolicManager, header
 from hst.symbolic.predicates import ValueRange
 
@@ -90,17 +91,42 @@ def computed_routes_assumption(contexts: Iterable[str]) -> str:
     )
 
 
+def table_routes_assumption(contexts: Iterable[str]) -> str:
+    """The entry of `SymbolicAnswer.assumptions` for the forwarding contexts of the
+    models of an answer whose static routes are the rows of their collected routing
+    table (`rib.OBSERVED_TABLE`)."""
+    return (
+        "TABLE_ROUTES: the static routes of "
+        f"{', '.join(sorted(contexts))} are the rows of their collected routing table; "
+        "HST collects no static route configuration of their platform"
+    )
+
+
+def table_route_contexts(network: Network) -> frozenset[str]:
+    """The contexts of the computed routes of `network` that a row of a collected routing
+    table supplies."""
+    return frozenset(
+        str(row["context_uid"]) for row in network.routes.rib if row.get("source") == OBSERVED_TABLE
+    )
+
+
 def answer_assumptions(
-    manager: SymbolicManager, request: RequestSet, computed_routes: Iterable[str] = ()
+    manager: SymbolicManager,
+    request: RequestSet,
+    computed_routes: Iterable[str] = (),
+    table_routes: Iterable[str] = (),
 ) -> tuple[str, ...]:
     """What an answer to the request assumes beyond the evidence. `computed_routes`
-    holds the forwarding contexts of `computed_routes_assumption`."""
+    holds the forwarding contexts of `computed_routes_assumption`, and `table_routes`
+    the forwarding contexts of `table_routes_assumption`."""
     assumed = any(initial_fragments_assumed(manager, request, member) for member in request.members)
     contexts = sorted(set(computed_routes))
+    tables = sorted(set(table_routes))
     return (
         SPREAD_ASSUMPTION,
         *((INITIAL_FRAGMENTS_ASSUMPTION,) if assumed else ()),
         *((computed_routes_assumption(contexts),) if contexts else ()),
+        *((table_routes_assumption(tables),) if tables else ()),
     )
 
 
@@ -157,8 +183,10 @@ class SymbolicEvaluation:
         self.model_cache = model_cache
         self._managers: dict[int, SymbolicManager] = {}
         # The forwarding contexts of `computed_routes_assumption` in the models
-        # that `compile` got since `answer_network` started.
+        # that `compile` got since `answer_network` started, and every forwarding
+        # context of those models.
         self._computed_routes: set[str] = set()
+        self._model_contexts: set[str] = set()
         self._models: dict[tuple[int, str, frozenset[str]], AnalysisModel] = {}
         self._closed = False
         self.compile_seconds = 0.0
@@ -203,6 +231,7 @@ class SymbolicEvaluation:
             for node in source.nodes
             if node.key.location.startswith(ROUTE_NOT_OBSERVED)
         )
+        self._model_contexts.update(str(node.key.context.vrf) for node in source.nodes)
         key = id(manager), semantic_fingerprint(source), known_fields
         model = self._models.get(key)
         if model is None:
@@ -315,6 +344,7 @@ class SymbolicEvaluation:
         identity = request_identity(request)
         results = {}
         self._computed_routes = set()
+        self._model_contexts = set()
         for member in request.members:
             self._check()
             packets = member_packets(manager, request, member)
@@ -352,7 +382,10 @@ class SymbolicEvaluation:
         # Equal-cost paths, load balancer members and connectors are the
         # joint choices of this engine.
         answer = aggregate(request, results, mode=cast(ChoiceMode, mode), choice_mode=cast(ChoiceMode, mode))
-        answer = replace(answer, assumptions=answer_assumptions(manager, request, self._computed_routes))
+        tables = table_route_contexts(network) & self._model_contexts
+        answer = replace(
+            answer, assumptions=answer_assumptions(manager, request, self._computed_routes, tables)
+        )
         return replace(answer, evidence=selected_evidence)
 
     def compare_networks(

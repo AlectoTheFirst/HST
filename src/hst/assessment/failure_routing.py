@@ -182,6 +182,7 @@ def transform_routing(
         ],
         superseded_contexts=original.superseded_contexts | certainty.closure(original, affected),
         observation_gaps=[*original.observation_gaps, *summary_gaps],
+        observed_tables=frozenset(),
     )
     if original.bgp is None:
         return result

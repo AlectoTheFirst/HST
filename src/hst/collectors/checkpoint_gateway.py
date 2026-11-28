@@ -643,6 +643,10 @@ def _route_rows(
                 except (TypeError, ValueError):
                     metric = None
                 lo, hi, prefixlen, af = prefix_bounds(str(prefix))
+                protocol = str(raw.get("protocol") or "kernel")
+                if raw.get("protocol") == "kernel" and raw.get("scope") == "link" and next_hop is None:
+                    # `ip route` names the route of an interface address `proto kernel scope link`.
+                    protocol = "connected"
                 rows.append(
                     {
                         "device_uid": device_uid,
@@ -652,7 +656,7 @@ def _route_rows(
                         "next_hop": next_hop,
                         "next_hop_context_uid": None,
                         "interface": interface,
-                        "protocol": str(raw.get("protocol") or "kernel"),
+                        "protocol": protocol,
                         "discard": discard,
                         "metric": metric,
                         "af": af,

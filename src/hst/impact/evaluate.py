@@ -1233,6 +1233,10 @@ class Network:
             return rib.incremental_from_result(self.routing, self.routes)
         if self.routing == parent.routing:
             return parent.routing_components
+        if parent.routing.observed_tables:
+            # The changed input holds no observed table (`rib._replace`). The whole
+            # calculation runs again, and no island keeps a route of an observed table.
+            return None
         previous = parent.routing_components
         if previous is None:
             return None
