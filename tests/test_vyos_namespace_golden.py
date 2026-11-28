@@ -20,6 +20,7 @@ from tests.support.synthetic_vyos import (
     hostname_keyed,
     iface_uid_version_1,
     installation_free,
+    ipv6_mtu_free,
     link_local_free,
     load_golden,
     make_collector,
@@ -139,11 +140,13 @@ def test_an_overlay_digest_is_the_base_one_once_the_uids_are_keyed_by_the_hostna
     # BgpSession settings, and the IPv6 link-local
     # addresses of an interface
     with iface_uid_version_1():
-        batch = link_local_free(
-            session_settings_free(
-                defaults_free(
-                    installation_free(
-                        make_collector(make_settings(tmp_path)).normalize(new_raw(answers(key)))
+        batch = ipv6_mtu_free(
+            link_local_free(
+                session_settings_free(
+                    defaults_free(
+                        installation_free(
+                            make_collector(make_settings(tmp_path)).normalize(new_raw(answers(key)))
+                        )
                     )
                 )
             )

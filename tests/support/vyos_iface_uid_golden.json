@@ -1,22 +1,22 @@
 {
   "cases": {
     "fixture/empty_bgp": {
-      "normalize": "05550079ba277120c72a0c51015da198964a3534e779d37cb329eee05a25affe"
+      "normalize": "09b761989decf9781ea1fbf01269c2af9b69d74435c59c819ecaeb901e0dac37"
     },
     "fixture/malformed_rib": {
-      "normalize": "75c47158a1ed128ec7c0386294e5bfdc4fe0c67de530980c8df255eda6095fbc"
+      "normalize": "8ffc0d3dedeb4b1f691656199887a3762ba8f4e216022f67ebbd9431214df653"
     },
     "fixture/malformed_table": {
-      "normalize": "70b800f090e88fe28c0f1b3cc757d7db5351afeb1c290d69cc767a2f9713486a"
+      "normalize": "d155bd84b4e7569cff92d70ed66799999a76ce81edc7c05008f746149b877114"
     },
     "fixture/percent_bgp": {
-      "normalize": "05550079ba277120c72a0c51015da198964a3534e779d37cb329eee05a25affe"
+      "normalize": "09b761989decf9781ea1fbf01269c2af9b69d74435c59c819ecaeb901e0dac37"
     },
     "fixture/plain": {
-      "normalize": "05550079ba277120c72a0c51015da198964a3534e779d37cb329eee05a25affe"
+      "normalize": "09b761989decf9781ea1fbf01269c2af9b69d74435c59c819ecaeb901e0dac37"
     },
     "fixture/refused": {
-      "normalize": "05550079ba277120c72a0c51015da198964a3534e779d37cb329eee05a25affe"
+      "normalize": "09b761989decf9781ea1fbf01269c2af9b69d74435c59c819ecaeb901e0dac37"
     }
   },
   "fields": [

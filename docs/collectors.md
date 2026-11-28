@@ -544,7 +544,7 @@ If the read `config` or the read `version` fails, the fetch fails. Each other re
 
 | Item | Values |
 |---|---|
-| Reads of `READ_COMMANDS` | `config`, `version`, `links`, `addrs`, `routes`, `routes6`, `link_speeds`, `neigh` |
+| Reads of `READ_COMMANDS` | `config`, `version`, `links`, `addrs`, `routes`, `routes6`, `link_speeds`, `ipv6_mtu`, `neigh` |
 | Reads for each numeric key of `protocols static table` | `routes_table_<N>`, `routes6_table_<N>` |
 | Reads of `_OSPF_SUBCOMMANDS` for each VRF with `protocols ospf` | `process`, `interfaces`, `neighbors`, `lsdb_router`, `lsdb_network`, `lsdb_summary`, `lsdb_asbr_summary`, `lsdb_external`, `lsdb_nssa_external` |
 | BGP reads | `BGP_SUMMARY_COMMAND`, `BGP_NEIGHBORS_COMMAND`, and `bgp_route_command` for each target with the 3 directions of `BGP_DIRECTION_KEYWORDS`: `received-routes`, `routes` and `advertised-routes` |

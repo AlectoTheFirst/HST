@@ -36,6 +36,7 @@ from tests.support.synthetic_vyos import (
     defaults_free,
     fetch,
     installation_free,
+    ipv6_mtu_free,
     is_beside_prefix_list_filter,
     is_device_pbr_enforces,
     is_ruleset_enforces,
@@ -67,6 +68,8 @@ from hst.core.l3domain import DEFAULT_VRF
 from hst.core.model import SectionOutcome, TableOutcome
 
 GOLDEN = load_golden()
+# The reads that the base record does not hold.
+NEW_SECTIONS = ("neigh", "ipv6_mtu")
 OK = SectionOutcome(status="ok")
 
 
@@ -367,10 +370,12 @@ def _artifacts(payload: dict[str, Any], data_dir: Path) -> dict[str, Any]:
         # properties (`DEFAULT_PROPS`), the BgpSession settings and
         # the IPv6 link-local addresses of an interface are taken out as well
         "normalize": batch_digest(
-            base_shape(link_local_free(session_settings_free(defaults_free(installation_free(batch)))))
+            base_shape(
+                ipv6_mtu_free(link_local_free(session_settings_free(defaults_free(installation_free(batch)))))
+            )
         ),
-        # the base record holds no `neigh` section
-        "sections": outcomes_json({k: v for k, v in batch.sections.items() if k != "neigh"}),
+        # the base record holds no `neigh` and no `ipv6_mtu` section
+        "sections": outcomes_json({k: v for k, v in batch.sections.items() if k not in NEW_SECTIONS}),
     }
     del batch
     out["table_outcomes"] = outcomes_json(
@@ -483,6 +488,11 @@ def test_a_load_produces_what_the_base_produced_from_the_same_answers(
             patch.setattr(
                 vyos.VyosCollector, "NORMALIZATION_VERSIONS", {"mtu": vyos.MTU_NORMALIZATION_VERSION}
             )
+            patch.setattr(
+                vyos.VyosCollector,
+                "NORMALIZATION_OUTCOME_KEYS",
+                tuple(k for k in vyos.VyosCollector.NORMALIZATION_OUTCOME_KEYS if k != "ipv6_mtu"),
+            )
             assert collectors_base.raw_sha(collector, payload) == golden["raw_sha"]
         assert collectors_base.raw_sha(collector, payload) != golden["raw_sha"]
         assert collectors_base.obs_sha(collector, payload) == golden["obs_sha"]
@@ -519,9 +529,10 @@ def test_a_fetch_seals_the_rib_as_text_and_records_what_the_base_recorded(
         else:
             assert value == answer, f"{name} is not the text the device printed"
     # Every command's outcome is the base fetch's, except for an answer that is not JSON.
-    assert outcomes.pop("neigh")["status"] == "unsupported"
-    assert raw.pop("neigh") == []
-    del raw["neigh_error"]
+    for name in NEW_SECTIONS:
+        assert outcomes.pop(name)["status"] == "unsupported"
+        assert raw.pop(name) == []
+        del raw[f"{name}_error"]
     assert set(outcomes) == set(base_outcomes)
     for name, entry in base_outcomes.items():
         assert outcomes[name] == ({"status": "ok"} if name in malformed else entry), name
@@ -556,9 +567,10 @@ def test_a_rib_answer_that_is_not_json_reads_malformed_once_loaded(
         json.loads(str(built[command]))
     sections = make_collector(make_settings(tmp_path)).normalize(raw).sections
     assert sections[section] == SectionOutcome(status="malformed", detail=str(decoded.value))
-    # the base record holds no `neigh` section, see `_artifacts`
+    # the base record holds no `neigh` and no `ipv6_mtu` section, see `_artifacts`
     assert (
-        outcomes_json({k: v for k, v in sections.items() if k != "neigh"}) == GOLDEN["cases"][key]["sections"]
+        outcomes_json({k: v for k, v in sections.items() if k not in NEW_SECTIONS})
+        == GOLDEN["cases"][key]["sections"]
     )
 
 
@@ -570,8 +582,9 @@ def _deep_sections(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     built[READ_COMMANDS["routes"]] = DEEP
     base_sections = make_collector(make_settings(tmp_path)).normalize(base_raw(built)).sections
     new_sections = make_collector(make_settings(tmp_path)).normalize(new_raw(built)).sections
-    # the base record holds no `neigh` section
-    del new_sections["neigh"]
+    # the base record holds no `neigh` and no `ipv6_mtu` section
+    for name in NEW_SECTIONS:
+        del new_sections[name]
     return base_sections, new_sections
 
 

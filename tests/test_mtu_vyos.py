@@ -62,7 +62,7 @@ def test_operational_mtu_survives_bad_mac_and_config_drift():
     assert {o.raw_value_json for o in obs if o.af == 4} == {'"9000"', "1500"}
 
 
-def test_receive_is_a_ceiling_and_ipv6_protocol_is_independent_unknown():
+def test_receive_is_a_ceiling_and_a_payload_without_the_ipv6_read_has_no_ipv6_protocol_row():
     obs = observations(payload())
     receive = resolve_constraints(obs, MtuContext(af=4, direction="rx"))
     assert receive.constraints[0].bound_kind == "ceiling"
@@ -71,10 +71,8 @@ def test_receive_is_a_ceiling_and_ipv6_protocol_is_independent_unknown():
     assert netdevice and all(o.direction == "both" and o.bound_kind == "ceiling" for o in netdevice)
     ipv6 = [o for o in obs if o.af == 6 and o.assertion_kind == "operational"]
     assert {(o.enforcement_key, o.direction, o.normalized_value) for o in ipv6} == {
-        ("netdevice", "both", 1500),
-        ("ipv6_protocol", "tx", None),
+        ("netdevice", "both", 1500)
     }
-    assert "MTU_NOT_CAPTURED" in next(o for o in ipv6 if o.enforcement_key == "ipv6_protocol").gaps
     configured = [o for o in obs if o.enforcement_key == "netdevice" and o.assertion_kind == "configured"]
     assert configured and all(o.direction == "both" and o.bound_kind == "ceiling" for o in configured)
     configured_rx = resolve_constraints(
@@ -82,6 +80,34 @@ def test_receive_is_a_ceiling_and_ipv6_protocol_is_independent_unknown():
     )
     assert configured_rx.constraints[0].bound_kind == "ceiling"
     assert configured_rx.constraints[0].value_bytes == 9000
+
+
+def test_the_ipv6_mtu_read_gives_an_ipv6_protocol_ceiling():
+    raw = payload()
+    raw["ipv6_mtu"] = "all 1500\ndefault 1500\neth0 1280\n"
+    raw[RAW_OUTCOMES_KEY] = {"ipv6_mtu": {"status": "ok"}}
+    obs = observations(raw)
+    protocol = [o for o in obs if o.enforcement_key == "ipv6_protocol"]
+    assert [(o.direction, o.normalized_value, o.resolution_state, o.gaps) for o in protocol] == [
+        ("tx", 1280, "explicit", [])
+    ]
+    resolved = resolve_constraints(obs, MtuContext(af=6, direction="tx"))
+    assert sorted(c.value_bytes for c in resolved.constraints) == [1280, 1500]
+    assert "MTU_NOT_CAPTURED" not in resolved.gaps
+    assert observations(raw, "eth0.10") and not [
+        o for o in observations(raw, "eth0.10") if o.enforcement_key == "ipv6_protocol"
+    ]
+    assert section_outcomes(raw)["ipv6_mtu"].status == "ok"
+
+
+def test_a_failed_ipv6_mtu_read_gives_an_unknown_ipv6_protocol_row():
+    raw = payload()
+    raw["ipv6_mtu"] = []
+    raw["ipv6_mtu_error"] = "CommandFailed: denied"
+    raw[RAW_OUTCOMES_KEY] = {"ipv6_mtu": {"status": "unauthorized", "detail": "denied"}}
+    protocol = [o for o in observations(raw) if o.enforcement_key == "ipv6_protocol"]
+    assert [(o.normalized_value, o.resolution_state) for o in protocol] == [(None, "unknown")]
+    assert "MTU_NOT_CAPTURED" in protocol[0].gaps
 
 
 @pytest.mark.parametrize(
@@ -163,9 +189,11 @@ def test_hash_includes_mtu_and_optional_outcomes():
     # peers, "membership" the bonds and bridge members,
     # "family" the address family of a PbrPolicy and a NatRule and
     # "rib_mirror" a VrfInstance's `rib_mirrored` and "static_uplink" the
-    # WanLink of a statically addressed uplink
+    # WanLink of a statically addressed uplink and "ipv6_mtu" the IPv6 MTU
+    # of the kernel
     assert source.NORMALIZATION_VERSIONS == {
         "mtu": MTU_NORMALIZATION_VERSION,
+        "ipv6_mtu": "1",
         "read-failures": "2",
         "iface_uid": uid.IFACE_UID_VERSION,
         "firewall": "3",

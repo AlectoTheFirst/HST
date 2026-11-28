@@ -514,7 +514,7 @@ A GET for the next page holds only the query parameter `nextPageLink` from the a
 
 The collector is `src/hst/collectors/vyos.py` `VyosCollector`. `src/hst/collectors/vyos.py` `VyosCollector._op_mode` puts `/opt/vyatta/bin/vyatta-op-cmd-wrapper` before each command that starts with `show `. The connection test sends `/opt/vyatta/bin/vyatta-op-cmd-wrapper show version`.
 
-`src/hst/collectors/vyos.py` `READ_COMMANDS` holds the commands of the first 8 rows. For rows 1 and 2, it holds `show configuration json` and `show version` without the wrapper.
+`src/hst/collectors/vyos.py` `READ_COMMANDS` holds the commands of the first 9 rows. For rows 1 and 2, it holds `show configuration json` and `show version` without the wrapper.
 
 | Section | Command | Sent when |
 |---|---|---|
@@ -524,6 +524,7 @@ The collector is `src/hst/collectors/vyos.py` `VyosCollector`. `src/hst/collecto
 | `addrs` | `PATH=/usr/sbin:/sbin:/usr/bin:/bin ip -j addr show` | always |
 | `neigh` | `PATH=/usr/sbin:/sbin:/usr/bin:/bin ip -j neigh show` | always |
 | `link_speeds` | `PATH=/usr/sbin:/sbin:/usr/bin:/bin sh -c 'for i in /sys/class/net/*; do n=$(basename "$i"); s=$(cat "$i/speed" 2>/dev/null \|\| echo unknown); d=$(cat "$i/duplex" 2>/dev/null \|\| echo unknown); echo "$n $s $d"; done'` | always |
+| `ipv6_mtu` | `PATH=/usr/sbin:/sbin:/usr/bin:/bin sh -c 'for f in /proc/sys/net/ipv6/conf/*/mtu; do n=$(basename "$(dirname "$f")"); v=$(cat "$f" 2>/dev/null \|\| echo unknown); echo "$n $v"; done'` | always |
 | `routes` | `PATH=/usr/sbin:/sbin:/usr/bin:/bin vtysh -c "show ip route vrf all json"` | always |
 | `routes6` | `PATH=/usr/sbin:/sbin:/usr/bin:/bin vtysh -c "show ipv6 route vrf all json"` | always |
 | `routes_table_<table>` | `PATH=/usr/sbin:/sbin:/usr/bin:/bin vtysh -c "show ip route table <table> json"` | always, for each table with a number under `protocols static table` in the configuration |
