@@ -230,3 +230,23 @@ def test_web_to_api_on_a_port_the_contract_does_not_list_is_proven_denied(demo):
     network = demo.network(request)
     verdict, gaps = _verdict(network, graph, request)
     assert verdict == "does-not-hold", (verdict, gaps)
+
+
+def test_the_office_clients_attach_to_the_active_hsrp_core_of_each_office(demo):
+    from hst.analysis_model.network import _source_attachments
+
+    request = replace(_clients_to_vip(), success="forward")
+    network = demo.network(request)
+    source, gap_refs, gaps, _lower_empty = _forward_walk(network, demo.graph, request)
+
+    attached = _source_attachments(network, request, 4, demo.graph)
+    if "SOURCE_ATTACHMENT_UNKNOWN" in gap_refs:
+        pytest.fail(
+            f"attached={attached!r}\nentries={[str(entry.key.location) for entry in source.entries]!r}\n"
+            f"gaps={sorted(map(str, gaps))!r}"
+        )
+    assert sorted(attached) == [
+        "vrf:dev:vie01-core-01:corp",
+        "vrf:dev:waw01-core-01:corp",
+        "vrf:dev:zrh01-core-01:corp",
+    ]
