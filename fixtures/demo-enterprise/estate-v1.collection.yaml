@@ -70,7 +70,7 @@ devices:
         next_hop_context_uid: null
         prefix: 10.1.250.0/28
         prefixlen: 28
-        protocol: kernel
+        protocol: connected
         vrf: vs:1
 - device_uids:
   - dev:dc2-cpfw-01
@@ -141,7 +141,7 @@ devices:
         next_hop_context_uid: null
         prefix: 10.2.250.0/28
         prefixlen: 28
-        protocol: kernel
+        protocol: connected
         vrf: vs:1
 - device_uids:
   - dev:osl01-vyos-01
