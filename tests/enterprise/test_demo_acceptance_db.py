@@ -11,7 +11,6 @@ from __future__ import annotations
 import importlib
 import os
 import time
-import warnings
 from pathlib import Path
 
 import pytest
@@ -27,7 +26,6 @@ MODULE_SECONDS = 720
 pytestmark = [
     pytest.mark.db,
     pytest.mark.skipif(not URI, reason="NEO4J_TEST_URI not set"),
-    pytest.mark.filterwarnings("always::tests.enterprise.test_demo_acceptance_db.MeasuredAnswer"),
 ]
 
 # The answer of each connection and 1 gap code of the answer. The gap is None for a decided answer.
@@ -48,10 +46,6 @@ EXPECTED: dict[str, tuple[str, str | None]] = {
     "data-warehouse-production/etl-to-db": ("holds", None),
     "data-warehouse-production/reporting-to-db": ("does-not-hold", None),
 }
-
-
-class MeasuredAnswer(UserWarning):
-    """The measured answer of one connection, in the warnings summary of the run."""
 
 
 def _requests(reference: dict) -> dict[str, dict]:
@@ -107,17 +101,18 @@ def _measure(settings: Settings, reference: dict, request: dict, seconds: float)
 
 
 @pytest.fixture(scope="module")
-def answers(tmp_path_factory):
+def answers(request, tmp_path_factory):
     """The answer of each connection: the verdict, the gap codes, the stop reason and the
     places of the gaps.
     A connection after the module bound is `not-measured`. An exception is the answer
-    `error` with the exception text."""
+    `error` with the exception text. The terminal report of the run holds each answer."""
     from tests.support.demo_published import published_demo
 
     if os.environ.get("HST_SYMBOLIC_REQUIRE") == "1":
         importlib.import_module("dd.cudd")
     else:
         pytest.importorskip("dd.cudd", reason="native symbolic wheel required for these tests")
+    reporter = request.config.pluginmanager.get_plugin("terminalreporter")
     data_dir = tmp_path_factory.mktemp("demo-acceptance")
     with published_demo(URI or "", data_dir, timeout_s=CONNECTION_SECONDS) as (settings, reference):
         deadline = time.monotonic() + MODULE_SECONDS
@@ -130,10 +125,9 @@ def answers(tmp_path_factory):
                 measured[key] = _measure(settings, reference, request, CONNECTION_SECONDS)
             except Exception as exc:
                 measured[key] = ("error", (f"{type(exc).__name__}: {exc}"[:300],), None, ())
-        for key, (verdict, gaps, stop, places) in sorted(measured.items()):
-            warnings.warn(
-                f"{key}: {verdict} {gaps} stop={stop} places={places}", MeasuredAnswer, stacklevel=1
-            )
+        if reporter is not None:
+            for key, (verdict, gaps, stop, places) in sorted(measured.items()):
+                reporter.write_line(f"measured {key}: {verdict} {gaps} stop={stop} places={places}")
         yield measured
 
 
