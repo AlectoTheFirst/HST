@@ -8,8 +8,6 @@ import { captionFull, primaryLabel } from "./graphElements";
 export const RESULT_PAGE = 20;
 /** Snapshot items one page load adds. */
 export const SNAPSHOT_PAGE = 50;
-/** Node levels under each root that the filter searches. */
-export const FILTER_DEPTH = 3;
 /** The longest path, in relationships, that the reveal of a row follows. */
 export const REVEAL_DEPTH = 6;
 
@@ -41,25 +39,72 @@ export function adjacency(graph: ResultGraph): Adjacency {
   return { nodes, edges };
 }
 
-/** The roots of the tree: the first node of each row, once each, in row order.
- *  Without a row node index on any row, the payload nodes in payload order. */
-export function rootsOf(rows: readonly ResultRow[], graph: ResultGraph): { roots: string[]; rowsOfRoot: Map<string, number[]> } {
-  const present = new Set(graph.nodes.map((n) => n.id));
-  const rowsOfRoot = new Map<string, number[]>();
-  if (!rows.some((r) => r.nodes !== undefined)) return { roots: graph.nodes.map((n) => n.id), rowsOfRoot };
-  const roots: string[] = [];
-  rows.forEach((r, i) => {
-    const first = r.nodes?.find((id) => present.has(id));
-    if (first === undefined) return;
-    const list = rowsOfRoot.get(first);
-    if (list) list.push(i);
-    else {
-      rowsOfRoot.set(first, [i]);
-      roots.push(first);
-    }
-  });
-  return { roots, rowsOfRoot };
+/** A level-1 entry of the tree: a root node, or a row with no node in the view graph. */
+export type TopEntry = { kind: "root"; id: string } | { kind: "row"; index: number };
+
+export interface Roots {
+  roots: string[];
+  rowsOfRoot: Map<string, number[]>;
+  /** The roots and the rows without a node, in row order. */
+  top: TopEntry[];
+  /** For each root, the rows under it with dropped ids that the view graph lacks. */
+  pending: Map<string, number[]>;
 }
+
+/** A row has dropped ids that `present` or `rels` lacks. */
+export function isPending(row: ResultRow, present: ReadonlySet<string>, rels: ReadonlySet<string>): boolean {
+  const d = row.dropped;
+  return !!d && (d.nodes.some((id) => !present.has(id)) || d.relationships.some((id) => !rels.has(id)));
+}
+
+/**
+ * The roots of the tree: the first node of each row, once each, in row order.
+ * A row whose nodes are all off the view graph is a row entry. Without a row
+ * node index on any row, the payload nodes in payload order.
+ *
+ * `present` holds the node ids that count for a row: by default the nodes of
+ * `graph`. `rels` holds the relationship ids that count for a row. `keep` holds
+ * the indexes of the rows the row filter keeps.
+ */
+export function rootsOf(
+  rows: readonly ResultRow[],
+  graph: ResultGraph,
+  opts: { present?: ReadonlySet<string>; rels?: ReadonlySet<string>; keep?: ReadonlySet<number> | null } = {},
+): Roots {
+  const present = opts.present ?? new Set(graph.nodes.map((n) => n.id));
+  const rels = opts.rels ?? new Set(graph.relationships.map((r) => r.id));
+  const rowsOfRoot = new Map<string, number[]>();
+  const pending = new Map<string, number[]>();
+  if (!rows.some((r) => r.nodes !== undefined)) {
+    const roots = graph.nodes.map((n) => n.id);
+    return { roots, rowsOfRoot, top: roots.map((id) => ({ kind: "root", id })), pending };
+  }
+  const roots: string[] = [];
+  const top: TopEntry[] = [];
+  const push = (map: Map<string, number[]>, key: string, i: number) => {
+    const list = map.get(key);
+    if (list) list.push(i);
+    else map.set(key, [i]);
+  };
+  rows.forEach((r, i) => {
+    if (opts.keep && !opts.keep.has(i)) return;
+    const first = r.nodes?.find((id) => present.has(id)) ?? r.dropped?.nodes.find((id) => present.has(id));
+    if (first === undefined) {
+      top.push({ kind: "row", index: i });
+      return;
+    }
+    if (!rowsOfRoot.has(first)) {
+      roots.push(first);
+      top.push({ kind: "root", id: first });
+    }
+    push(rowsOfRoot, first, i);
+    if (isPending(r, present, rels)) push(pending, first, i);
+  });
+  return { roots, rowsOfRoot, top, pending };
+}
+
+/** The state of a row load: absent while idle. */
+export type RowLoadState = { status: "loading" } | { status: "error"; message: string };
 
 export type DetailState =
   | { status: "loading" }
@@ -80,16 +125,30 @@ export interface TreeInput {
   /** The relationship ids of the query payload. An item reached by any other
    *  relationship came from the snapshot. */
   resultRels: ReadonlySet<string>;
-  detail: (uid: string) => DetailState | undefined;
-  page: (uid: string, gid: string) => PageState | undefined;
+  /** The node detail and the group pages by the detail key of a node (`detailKey`). */
+  detail: (key: string) => DetailState | undefined;
+  page: (key: string, gid: string) => PageState | undefined;
+  /** The run id that holds a node of an older run. */
+  runOf?: (nodeId: string) => string | undefined;
   open: ReadonlySet<string>;
   /** Result items shown for each group key, when the user asked for more. */
   limits: ReadonlyMap<string, number>;
   /** The view graph is at its node cap: no page load can add a node. */
   full: boolean;
+  /** The level-1 entries. Without it, the roots. */
+  top?: readonly TopEntry[];
+  /** For each root, the rows under it that have ids to load. */
+  pending?: ReadonlyMap<string, number[]>;
+  /** The text of a row entry. */
+  rowText?: (index: number) => string;
+  /** A row entry has ids to load. */
+  rowLoadable?: (index: number) => boolean;
+  rowLoad?: (key: string) => RowLoadState | undefined;
+  /** The view graph is at its row load cap. */
+  rowsFull?: boolean;
 }
 
-export type ItemKind = "node" | "group" | "ref" | "more" | "loading" | "error";
+export type ItemKind = "node" | "group" | "ref" | "more" | "loading" | "error" | "row";
 
 export interface GroupInfo {
   /** `TYPE:dir:Label`, the same for the result and the snapshot side. */
@@ -118,6 +177,8 @@ export interface TreeItem {
   nodeId?: string;
   /** The uid of `nodeId`, when it has one. */
   uid?: string;
+  /** node and group: the detail key of `nodeId`. */
+  dkey?: string;
   group?: GroupInfo;
   /** ref: the key of the item it points to. */
   target?: string;
@@ -126,12 +187,20 @@ export interface TreeItem {
   snapshot?: boolean;
   /** A root: the rows that start with it. */
   rows?: number[];
-  more?: "result" | "snapshot";
+  more?: "result" | "snapshot" | "rows";
   count?: number;
-  /** more: the view graph is full and the load is off. */
+  /** more and row: the view graph is full and the load is off. */
   disabled?: boolean;
   message?: string;
-  retry?: { kind: "detail"; uid: string } | { kind: "page"; uid: string; gid: string };
+  /** row: the row index. */
+  row?: number;
+  /** row: the row values. */
+  text?: string;
+  /** row and more rows: the rows to load. */
+  load?: number[];
+  /** row and more rows: the state of the load. */
+  status?: "loading" | "error";
+  retry?: { kind: "detail"; key: string } | { kind: "page"; key: string; gid: string };
 }
 
 export const groupIdOf = (type: string, direction: string, label: string | null) => `${type}:${direction}:${label ?? ""}`;
@@ -139,6 +208,15 @@ export const groupIdOf = (type: string, direction: string, label: string | null)
 function uidOf(node: GraphNode | undefined): string | undefined {
   const uid = node?.properties.uid;
   return typeof uid === "string" && uid ? uid : undefined;
+}
+
+/** The key of the detail and the pages of a node. It is the uid, or the run id
+ *  and the uid for a node of an older run (`runOf`). */
+export function detailKey(input: Pick<TreeInput, "adj" | "runOf">, nodeId: string): string | undefined {
+  const uid = uidOf(input.adj.nodes.get(nodeId));
+  if (!uid) return undefined;
+  const run = input.runOf?.(nodeId);
+  return run ? `${run} ${uid}` : uid;
 }
 
 /** Up to 3 key properties for each primary label. */
@@ -172,6 +250,15 @@ export function groupText(g: GroupInfo): string {
 
 const PAGE_FULL = "Node limit reached";
 
+/** The load state of a row entry or a "Load rows" item, or null when the item loads nothing. */
+export function loadText(item: TreeItem): string | null {
+  if (!item.load) return null;
+  if (item.status === "loading") return "Loading";
+  if (item.status === "error") return item.message ?? "Request failed";
+  if (item.disabled) return PAGE_FULL;
+  return item.kind === "row" ? "not loaded" : `Load ${item.count} row${item.count === 1 ? "" : "s"}`;
+}
+
 /** The text of one item: what the tree shows, and what "Copy branch" writes. */
 export function itemText(adj: Adjacency, item: TreeItem): string {
   switch (item.kind) {
@@ -188,12 +275,17 @@ export function itemText(adj: Adjacency, item: TreeItem): string {
       return `${name}  (${item.reason === "above" ? "already open above" : "jump to its result branch"})`;
     }
     case "more":
+      if (item.more === "rows") return loadText(item)!;
       if (item.more === "result") return `Show ${item.count} more`;
       return item.disabled ? PAGE_FULL : `Load ${item.count} more from the snapshot`;
     case "loading":
       return "Loading";
     case "error":
       return item.message ?? "Request failed";
+    case "row": {
+      const state = loadText(item);
+      return state ? `${item.text ?? ""}  (${state})` : (item.text ?? "");
+    }
   }
 }
 
@@ -223,8 +315,8 @@ function groupsOf(input: TreeInput, nodeId: string): { info: GroupInfo; edges: E
     g.seen.add(edge.other);
     g.edges.push(edge);
   }
-  const uid = uidOf(input.adj.nodes.get(nodeId));
-  const detail = uid ? input.detail(uid) : undefined;
+  const dkey = detailKey(input, nodeId);
+  const detail = dkey ? input.detail(dkey) : undefined;
   if (detail?.status === "ok") {
     for (const ng of detail.groups) {
       const id = groupIdOf(ng.type, ng.direction, ng.label);
@@ -253,14 +345,22 @@ function groupsOf(input: TreeInput, nodeId: string): { info: GroupInfo; edges: E
 
 function nodeExpandable(input: TreeInput, nodeId: string): boolean {
   if ((input.adj.edges.get(nodeId)?.length ?? 0) > 0) return true;
-  const uid = uidOf(input.adj.nodes.get(nodeId));
-  if (!uid) return false;
-  const detail = input.detail(uid);
+  const dkey = detailKey(input, nodeId);
+  if (!dkey) return false;
+  const detail = input.detail(dkey);
   return detail?.status !== "ok" || detail.groups.some((g) => g.count > 0);
 }
 
 function nodeItem(input: TreeInput, key: string, nodeId: string, extra: { snapshot?: boolean; rows?: number[] } = {}): Partial {
-  return { key, kind: "node", nodeId, uid: uidOf(input.adj.nodes.get(nodeId)), ...extra, expandable: nodeExpandable(input, nodeId) };
+  return {
+    key,
+    kind: "node",
+    nodeId,
+    uid: uidOf(input.adj.nodes.get(nodeId)),
+    dkey: detailKey(input, nodeId),
+    ...extra,
+    expandable: nodeExpandable(input, nodeId),
+  };
 }
 
 /** All children of a node item: its groups, then a loading or error item for
@@ -268,21 +368,69 @@ function nodeItem(input: TreeInput, key: string, nodeId: string, extra: { snapsh
 function nodeChildren(input: TreeInput, item: TreeItem): Partial[] {
   const nodeId = item.nodeId!;
   const groups = groupsOf(input, nodeId).map(
-    ({ info }): Partial => ({ key: `${item.key}|g:${info.id}`, kind: "group", nodeId, uid: item.uid, group: info, expandable: true }),
+    ({ info }): Partial => ({ key: `${item.key}|g:${info.id}`, kind: "group", nodeId, uid: item.uid, dkey: item.dkey, group: info, expandable: true }),
   );
-  const detail = item.uid ? input.detail(item.uid) : undefined;
+  const detail = item.dkey ? input.detail(item.dkey) : undefined;
   // no item while the detail is not asked for
-  if (item.uid && detail?.status === "loading")
+  if (item.dkey && detail?.status === "loading")
     groups.push({ key: `${item.key}|loading`, kind: "loading", expandable: false });
-  if (item.uid && detail?.status === "error")
+  if (item.dkey && detail?.status === "error")
     groups.push({
       key: `${item.key}|error`,
       kind: "error",
       message: detail.message,
-      retry: { kind: "detail", uid: item.uid },
+      retry: { kind: "detail", key: item.dkey },
       expandable: false,
     });
+  const pending = item.parent === null ? input.pending?.get(nodeId) : undefined;
+  if (pending && pending.length > 0) {
+    const key = `${item.key}|rows`;
+    const state = input.rowLoad?.(key);
+    groups.push({
+      key,
+      kind: "more",
+      more: "rows",
+      count: pending.length,
+      load: pending,
+      disabled: !!input.rowsFull,
+      status: state?.status,
+      message: state?.status === "error" ? state.message : undefined,
+      expandable: false,
+    });
+  }
   return groups;
+}
+
+function rowItem(input: TreeInput, index: number): Partial {
+  const key = `r:${index}`;
+  const loadable = input.rowLoadable?.(index) ?? false;
+  const state = loadable ? input.rowLoad?.(key) : undefined;
+  return {
+    key,
+    kind: "row",
+    row: index,
+    text: input.rowText?.(index) ?? `Row ${index + 1}`,
+    load: loadable ? [index] : undefined,
+    disabled: loadable && !!input.rowsFull,
+    status: state?.status,
+    message: state?.status === "error" ? state.message : undefined,
+    expandable: false,
+  };
+}
+
+/** The level-1 items. */
+function topItems(input: TreeInput): Partial[] {
+  const top = input.top ?? input.roots.map((id): TopEntry => ({ kind: "root", id }));
+  const out: Partial[] = [];
+  for (const entry of top) {
+    if (entry.kind === "row") out.push(rowItem(input, entry.index));
+    else if (input.adj.nodes.has(entry.id)) {
+      const item = nodeItem(input, `n:${entry.id}`, entry.id, { rows: input.rowsOfRoot.get(entry.id) });
+      if ((input.pending?.get(entry.id)?.length ?? 0) > 0) item.expandable = true;
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 /** All children of a group item, without the result page limit: its nodes or
@@ -299,9 +447,9 @@ function groupChildren(input: TreeInput, item: TreeItem, path: readonly PathStep
     return nodeItem(input, key, edge.other, { snapshot: !input.resultRels.has(edge.rel.id) });
   });
   const tail: Partial[] = [];
-  const uid = item.uid;
-  if (uid && g.snapshot !== undefined && g.loaded < g.snapshot) {
-    const page = input.page(uid, g.id);
+  const dkey = item.dkey;
+  if (dkey && g.snapshot !== undefined && g.loaded < g.snapshot) {
+    const page = input.page(dkey, g.id);
     const offset = page?.offset ?? 0;
     if (page?.status === "loading") tail.push({ key: `${item.key}|loading`, kind: "loading", expandable: false });
     else if (page?.status === "error")
@@ -309,7 +457,7 @@ function groupChildren(input: TreeInput, item: TreeItem, path: readonly PathStep
         key: `${item.key}|error`,
         kind: "error",
         message: page.message,
-        retry: { kind: "page", uid, gid: g.id },
+        retry: { kind: "page", key: dkey, gid: g.id },
         expandable: false,
       });
     else if (offset < g.snapshot)
@@ -318,9 +466,11 @@ function groupChildren(input: TreeInput, item: TreeItem, path: readonly PathStep
         kind: "more",
         more: "snapshot",
         nodeId: item.nodeId,
-        uid,
+        uid: item.uid,
+        dkey,
         group: g,
-        count: Math.min(SNAPSHOT_PAGE, g.snapshot - offset),
+        // a page can return nodes that the view graph already holds
+        count: Math.min(SNAPSHOT_PAGE, g.snapshot - offset, g.snapshot - g.loaded),
         disabled: input.full,
         expandable: false,
       });
@@ -363,10 +513,7 @@ export function buildRows(input: TreeInput, extraOpen: ReadonlySet<string> = new
       for (const child of finish([...shown, ...more, ...tail], item, isOpen)) visit(child, path);
     }
   };
-  const roots = input.roots
-    .filter((id) => input.adj.nodes.has(id))
-    .map((id): Partial => nodeItem(input, `n:${id}`, id, { rows: input.rowsOfRoot.get(id) }));
-  for (const root of finish(roots, null, isOpen)) visit(root, []);
+  for (const root of finish(topItems(input), null, isOpen)) visit(root, []);
   return out;
 }
 
@@ -378,34 +525,107 @@ export interface FilterResult {
   open: Set<string>;
 }
 
-/** The filter matches every loaded item to `depth` node levels under each root, without case. */
-export function filterTree(input: TreeInput, text: string, depth = FILTER_DEPTH): FilterResult {
-  const needle = text.trim().toLowerCase();
-  const result: FilterResult = { matches: new Set(), onPath: new Set(), open: new Set() };
-  if (!needle) return result;
-  const all = () => true;
-  const visit = (item: TreeItem, path: readonly PathStep[], ancestors: readonly string[], nodeDepth: number) => {
-    if (item.kind === "node" || item.kind === "group" || item.kind === "ref") {
-      if (itemText(input.adj, item).toLowerCase().includes(needle)) {
-        result.matches.add(item.key);
-        result.onPath.add(item.key);
-        for (const a of ancestors) {
-          result.onPath.add(a);
-          result.open.add(a);
-        }
+export interface NodeFilter {
+  /** Matches the caption, the primary label and the summary of a node, without case. */
+  text?: string;
+  /** The primary labels to keep. Empty keeps every label. */
+  types?: ReadonlySet<string>;
+  /** With `property` and an empty `value`, a node matches when it has the property. */
+  property?: string;
+  /** Equals the property value as text, without case. A list matches on any item. */
+  value?: string;
+}
+
+function valueText(v: unknown): string {
+  return typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
+}
+
+/** The test of a node, or null when the filter is empty. */
+export function nodeTest(f: NodeFilter): ((node: GraphNode) => boolean) | null {
+  const needle = (f.text ?? "").trim().toLowerCase();
+  const types = f.types && f.types.size > 0 ? f.types : null;
+  const property = f.property || null;
+  const value = (f.value ?? "").trim().toLowerCase();
+  if (!needle && !types && !property) return null;
+  return (node) => {
+    if (types && !types.has(primaryLabel(node))) return false;
+    if (property) {
+      const v = node.properties[property];
+      if (v === null || v === undefined) return false;
+      const items = Array.isArray(v) ? v : [v];
+      if (value && !items.some((x) => x !== null && x !== undefined && valueText(x).toLowerCase() === value)) return false;
+    }
+    if (needle) {
+      const text = [captionFull(node), primaryLabel(node), summary(node)].join("  ").toLowerCase();
+      if (!text.includes(needle)) return false;
+    }
+    return true;
+  };
+}
+
+/** The primary labels of the view graph, sorted. */
+export function labelsOf(adj: Adjacency): string[] {
+  return [...new Set([...adj.nodes.values()].map(primaryLabel))].sort((a, b) => a.localeCompare(b));
+}
+
+/** The property names of the view graph nodes of `types` (all with an empty set), sorted, without the `_` ones. */
+export function propertiesOf(adj: Adjacency, types: ReadonlySet<string>): string[] {
+  const names = new Set<string>();
+  for (const node of adj.nodes.values()) {
+    if (types.size > 0 && !types.has(primaryLabel(node))) continue;
+    for (const k of Object.keys(node.properties)) if (!k.startsWith("_")) names.add(k);
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The nearest root of each node and the last step of a shortest path to it.
+ * One breadth-first search starts from all roots in row order, so of two roots
+ * at one distance the first in row order wins. A path never passes through
+ * another root.
+ */
+export function nearestRoots(adj: Adjacency, roots: readonly string[]): Map<string, { root: string; at: string | null; edge: Edge | null }> {
+  const out = new Map<string, { root: string; at: string | null; edge: Edge | null }>();
+  let frontier: string[] = [];
+  for (const root of roots) {
+    if (!adj.nodes.has(root) || out.has(root)) continue;
+    out.set(root, { root, at: null, edge: null });
+    frontier.push(root);
+  }
+  while (frontier.length > 0) {
+    const next: string[] = [];
+    for (const at of frontier) {
+      const root = out.get(at)!.root;
+      for (const edge of adj.edges.get(at) ?? []) {
+        if (out.has(edge.other)) continue;
+        out.set(edge.other, { root, at, edge });
+        next.push(edge.other);
       }
     }
-    const next = [...ancestors, item.key];
-    if (item.kind === "node" && item.expandable && nodeDepth < depth) {
-      const steps = [...path, { id: item.nodeId!, key: item.key }];
-      for (const child of finish(nodeChildren(input, item), item, all)) visit(child, steps, next, nodeDepth);
-    } else if (item.kind === "group") {
-      const { items } = groupChildren(input, item, path);
-      for (const child of finish(items, item, all)) visit(child, path, next, nodeDepth + 1);
-    }
-  };
-  const roots = input.roots.filter((id) => input.adj.nodes.has(id)).map((id): Partial => nodeItem(input, `n:${id}`, id));
-  for (const root of finish(roots, null, all)) visit(root, [], [], 0);
+    frontier = next;
+  }
+  return out;
+}
+
+/** The filter matches every node of the view graph that a root reaches. It
+ *  opens the path from the nearest root to each match. */
+export function filterTree(input: TreeInput, filter: NodeFilter | string): FilterResult {
+  const result: FilterResult = { matches: new Set(), onPath: new Set(), open: new Set() };
+  const test = nodeTest(typeof filter === "string" ? { text: filter } : filter);
+  if (!test) return result;
+  const near = nearestRoots(input.adj, input.roots);
+  for (const node of input.adj.nodes.values()) {
+    const step = near.get(node.id);
+    if (!step || !test(node)) continue;
+    const path: Edge[] = [];
+    for (let cur = step; cur.edge; cur = near.get(cur.at!)!) path.unshift(cur.edge);
+    const keys = pathKeys(input.adj, step.root, path);
+    keys.forEach((k, i) => {
+      result.onPath.add(k);
+      if (i < keys.length - 1) result.open.add(k);
+    });
+    result.matches.add(keys[keys.length - 1]);
+  }
   return result;
 }
 

@@ -103,3 +103,58 @@ table.rt-selectable:focus-visible tr.rt-cursor td {
   background: color-mix(in srgb, var(--chip) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--chip) 40%, transparent);
 }
+
+.rc-head .rc-filter-label {
+  margin-bottom: 0;
+}
+
+.rc-filter {
+  flex: 0 1 240px;
+  min-width: 140px;
+  font: 12px var(--ui);
+  padding: 3px 8px;
+  border: 1px solid var(--fieldb);
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--text);
+}
+
+.rc-compare {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.rc-compare .eyebrow {
+  margin-bottom: 0;
+}
+
+.rc-state {
+  font: 12px var(--ui);
+}
+
+.rt-state {
+  font-weight: 600;
+}
+
+.rt-state-added {
+  color: var(--oktext);
+}
+
+.rt-state-removed {
+  color: var(--badtext);
+}
+
+.rt-state-changed {
+  color: var(--warntext);
+}
+
+.rt-old {
+  color: var(--badtext);
+}
+
+.rt-new {
+  color: var(--oktext);
+  text-decoration: none;
+}

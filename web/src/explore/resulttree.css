@@ -263,3 +263,74 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+
+.rtree-value {
+  flex: 0 1 160px;
+  min-width: 100px;
+}
+
+.rtree-select {
+  font: 12px var(--ui);
+  padding: 3px 6px;
+  border: 1px solid var(--fieldb);
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--text);
+}
+
+.rtree-types {
+  position: relative;
+  font: 12px var(--ui);
+}
+
+.rtree-types > summary {
+  cursor: pointer;
+  padding: 3px 8px;
+  border: 1px solid var(--fieldb);
+  border-radius: var(--radius-sm);
+}
+
+.rtree-types-list {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+  overflow: auto;
+  padding: 6px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+.rt-rowtext {
+  color: var(--text);
+}
+
+.rt-row .rt-tag,
+.rt-row .hint,
+.rt-row .rt-error {
+  margin-left: 8px;
+}
+
+.rt-tag.rt-state-added {
+  color: var(--oktext);
+  background: var(--okbg);
+  border-color: var(--okb);
+}
+
+.rt-tag.rt-state-removed {
+  color: var(--badtext);
+  background: var(--badbg);
+  border-color: var(--badb);
+}
+
+.rt-tag.rt-state-changed {
+  color: var(--warntext);
+  background: var(--warnbg);
+  border-color: var(--warnb);
+}

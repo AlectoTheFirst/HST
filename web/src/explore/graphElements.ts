@@ -203,6 +203,8 @@ export function layoutOptions(name: LayoutName, nodeCount: number): GraphLayoutO
 /** The most nodes a grown picture holds. A growth past it adds no more nodes
  *  and marks the picture partial. */
 export const MAX_GROWN_NODES = 500;
+/** The node cap of the view graph for the loads of result rows. */
+export const MAX_ROW_GRAPH_NODES = 2000;
 
 /** Add a payload to a picture, each node and relationship once. The order of
  *  `into` is kept, so a grown graph lays out from the same element order. Past

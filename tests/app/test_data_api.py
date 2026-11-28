@@ -636,3 +636,81 @@ async def test_path_a_no_route_leg_carries_the_service_its_group_answers_for(cli
     assert len(legs) == 1
     assert legs[0]["detail"] == "no route found"
     assert legs[0]["service"] == {"proto": ["tcp", "udp"], "ports": [[1, 1024]]}
+
+
+@pytest.fixture
+def named_runs(monkeypatch):
+    """The run 2000 is retained. The fakes hold no `:CycleRun` node."""
+    import hst.app.routes.explore as explore_route
+    from hst.core import cycle as cyclemod
+    from hst.core import snapshot as snapshotmod
+
+    def check(session, cts):
+        if cts != 2000:
+            raise ValueError(f"unknown run {cts}")
+
+    monkeypatch.setattr(explore_route, "_session", _fake_session_cm)
+    monkeypatch.setattr(snapshotmod, "require_retained", check)
+    monkeypatch.setattr(cyclemod, "run_present", lambda s, cts: False)
+
+
+async def test_a_canned_query_reads_the_named_snapshot(client, monkeypatch, named_runs):
+    await login(client, "vera")
+    calls = []
+
+    def fake_run_readonly(settings, cypher, params, trusted=False, graph=False):
+        calls.append(params)
+        return {"columns": ["x"], "data": [], "truncated": False}
+
+    monkeypatch.setattr(queries_route, "run_readonly", fake_run_readonly)
+    r = await client.post("/api/queries/find-vlan", json={"params": {"vid": "30"}, "snapshot": "2000"})
+    assert r.status_code == 200
+    assert calls == [{"vid": "30", "snap": 2000}]
+    assert (await client.post("/api/queries/find-vlan", json={"params": {"vid": "30"}})).status_code == 200
+    assert calls[1] == {"vid": "30"}
+    unknown = await client.post("/api/queries/find-vlan", json={"params": {"vid": "30"}, "snapshot": "1999"})
+    assert unknown.status_code == 404
+    bad = await client.post("/api/queries/find-vlan", json={"params": {"vid": "30"}, "snapshot": "x"})
+    assert bad.status_code == 400
+    assert len(calls) == 2
+
+
+async def test_a_query_without_the_snapshot_pin_refuses_a_named_snapshot(client, monkeypatch, named_runs):
+    await login(client, "vera")
+    monkeypatch.setattr(queries_route, "run_readonly", lambda *a, **k: pytest.fail("no read"))
+    r = await client.post("/api/queries/freshness", json={"snapshot": "2000"})
+    assert r.status_code == 400
+    assert r.json()["error"] == "the query 'freshness' reads no snapshot"
+
+
+async def test_compare_reads_both_runs_and_states_each_row(client, monkeypatch, named_runs):
+    from hst.core import cycle as cyclemod
+    from hst.core import snapshot as snapshotmod
+
+    monkeypatch.setattr(cyclemod, "current_ts_or_none", lambda s: 2100)
+    monkeypatch.setattr(snapshotmod, "require_retained", lambda s, cts: None)
+    sides = {
+        2000: [["r1", "1", "up", "", "", ""], ["r1", "9", "up", "", "", ""]],
+        2100: [["r1", "1", "down", "", "", ""], ["r2", "1", "up", "", "", ""]],
+    }
+    columns = ["device", "vrf", "local_asn", "peer", "peer_asn", "afi_safi"]
+
+    def fake_run_readonly(settings, cypher, params, trusted=False, graph=False):
+        rows = [{"row": [r[0], "default", 65000, r[1], 1, r[2]], "nodes": []} for r in sides[params["snap"]]]
+        return {"columns": columns, "data": rows, "truncated": False, "graph": {"snap": params["snap"]}}
+
+    monkeypatch.setattr(queries_route, "run_readonly", fake_run_readonly)
+    await login(client, "vera")
+    r = await client.post("/api/queries/bgp-sessions/compare", json={"snapshot": "2000"})
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["snapshot"], body["against"], body["key"]) == (2000, 2100, ["device", "vrf", "peer"])
+    assert [(row["state"], row["row"][0], row["row"][3]) for row in body["rows"]] == [
+        ("changed", "r1", "1"),
+        ("added", "r2", "1"),
+        ("removed", "r1", "9"),
+    ]
+    assert body["rows"][0]["changed_columns"] == ["afi_safi"]
+    assert body["graph"] == {"snap": 2100} and body["old_graph"] == {"snap": 2000}
+    assert (await client.post("/api/queries/freshness/compare", json={"snapshot": "2000"})).status_code == 400
+    assert (await client.post("/api/queries/bgp-sessions/compare", json={})).status_code == 422

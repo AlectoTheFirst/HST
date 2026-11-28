@@ -181,7 +181,7 @@ async def test_neighbors_page_one_group_in_the_asked_direction(client, monkeypat
     fake = install(
         monkeypatch,
         [
-            ("RETURN count(m) AS total", lambda p: table(["total"], [[120]])),
+            ("RETURN count(DISTINCT m) AS total", lambda p: table(["total"], [[120]])),
             (
                 "SKIP $offset",
                 lambda p: table(["uid", "label", "name"], [["dev:1/if/eth0", "Interface", "eth0"]], graph),
@@ -204,6 +204,7 @@ async def test_neighbors_page_one_group_in_the_asked_direction(client, monkeypat
     assert r.json()["total"] == 120 and r.json()["items"][0]["name"] == "eth0" and r.json()["graph"] == graph
     page = next(c for c in fake.calls if "SKIP" in c[0])
     assert "(n)<-[r:`ON`]-(m)" in page[0] and "AND m:`Interface`" in page[0]
+    assert "collect(r) AS rs" in page[0] and "ORDER BY name, m.uid" in page[0]
     assert page[1]["offset"] == 50 and page[1]["limit"] == 50 and page[2] is True
 
 
@@ -429,3 +430,95 @@ async def test_the_user_group_picker_marks_a_name_that_is_a_group_id(client, mon
     assert "n.name_is_id" in fake.calls[0][0]
     await client.get("/api/explore/values", params={"label": "Device", "property": "hostname"})
     assert "name_is_id" not in fake.calls[1][0]
+
+
+async def test_elements_reads_the_asked_ids_in_the_snapshot(client, monkeypatch, snap):
+    graph = {
+        "nodes": [{"id": "4:x:2", "labels": ["Interface"], "properties": {}}],
+        "relationships": [],
+        "truncated": False,
+    }
+    fake = install(monkeypatch, [("elementId(n) IN $nodes", lambda p: table([], [], graph))])
+    await login(client, "vera")
+    r = await client.post("/api/explore/elements", json={"nodes": ["4:x:2"], "relationships": ["5:x:9"]})
+    assert r.status_code == 200 and r.json() == {"graph": graph}
+    ((cypher, params, as_graph),) = fake.calls
+    assert params == {"snap": 1700, "nodes": ["4:x:2"], "rels": ["5:x:9"]} and as_graph is True
+    assert "elementId(r) IN $rels" in cypher and "r._retired_at IS NULL" in cypher
+    assert cypher.count("(n:Obj)") == 1 and cypher.count("(a:Obj)") == 1
+    assert cypher.count("collection_ts = $snap") == 4 and cypher.count("collection_ts IS NULL") == 4
+
+
+async def test_elements_reads_the_named_snapshot(client, monkeypatch, snap):
+    import contextlib
+
+    from hst.core import cycle as cyclemod
+    from hst.core import snapshot as snapshotmod
+
+    @contextlib.contextmanager
+    def session(settings):
+        yield object()
+
+    def check(s, cts):
+        if cts != 1500:
+            raise ValueError(f"unknown run {cts}")
+
+    monkeypatch.setattr(explore, "_session", session)
+    monkeypatch.setattr(snapshotmod, "require_retained", check)
+    monkeypatch.setattr(cyclemod, "run_present", lambda s, cts: False)
+    fake = install(monkeypatch, [])
+    await login(client, "vera")
+    r = await client.post("/api/explore/elements", json={"nodes": ["4:x:2"], "snapshot": "1500"})
+    assert r.status_code == 200
+    ((_, params, _),) = fake.calls
+    assert params["snap"] == 1500
+    gone = await client.post("/api/explore/elements", json={"nodes": ["4:x:2"], "snapshot": "1499"})
+    assert gone.status_code == 404 and len(fake.calls) == 1
+
+
+async def test_node_and_neighbors_read_the_named_snapshot(client, monkeypatch, snap):
+    import contextlib
+
+    from hst.core import cycle as cyclemod
+    from hst.core import snapshot as snapshotmod
+
+    @contextlib.contextmanager
+    def session(settings):
+        yield object()
+
+    monkeypatch.setattr(explore, "_session", session)
+    monkeypatch.setattr(snapshotmod, "require_retained", lambda s, cts: None)
+    monkeypatch.setattr(cyclemod, "run_present", lambda s, cts: False)
+    graph = {
+        "nodes": [{"id": "4:x:1", "labels": ["Device"], "properties": {"uid": "dev:a"}}],
+        "relationships": [],
+    }
+    fake = install(
+        monkeypatch,
+        [
+            ("RETURN n AS _n LIMIT 1", lambda p: table([], [], graph)),
+            ("count(DISTINCT m) AS total", lambda p: table(["total"], [[0]])),
+        ],
+    )
+    await login(client, "vera")
+    r = await client.get("/api/explore/node", params={"uid": "dev:a", "snapshot": "1500"})
+    assert r.status_code == 200 and r.json()["snapshot"] == 1500
+    page = {"uid": "dev:a", "type": "ON", "direction": "out", "snapshot": "1500"}
+    assert (await client.get("/api/explore/neighbors", params=page)).status_code == 200
+    assert {params["snap"] for _, params, _ in fake.calls} == {1500}
+    assert (
+        await client.get("/api/explore/node", params={"uid": "dev:a", "snapshot": "x"})
+    ).status_code == 400
+
+
+async def test_elements_bounds_the_request_and_skips_an_empty_one(client, monkeypatch, snap):
+    fake = install(monkeypatch, [])
+    await login(client, "vera")
+    empty = await client.post("/api/explore/elements", json={})
+    assert empty.json() == {"graph": {"nodes": [], "relationships": [], "truncated": False}}
+    over = {"nodes": [f"4:x:{i}" for i in range(101)], "relationships": [f"5:x:{i}" for i in range(100)]}
+    assert (await client.post("/api/explore/elements", json=over)).status_code == 422
+    assert (
+        await client.post("/api/explore/elements", json={"nodes": ["4:x:1" for _ in range(301)]})
+    ).status_code == 422
+    assert fake.calls == []

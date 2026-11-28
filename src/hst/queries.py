@@ -29,9 +29,16 @@ _VRF_DEVICE = (
     "head([(v)<-[x:IN_VRF]-(:Interface)-[:ON]->(dd:Device) "
     "WHERE x._retired_at IS NULL AND NOT dd:Retired | dd]))"
 )
+# The same tie as a path from `v`, with the device as its last node. A query
+# returns the path so that the graph payload joins the device to the VRF.
+_VRF_DEVICE_PATH = (
+    "coalesce(head([vp = (v)-[:OWNED_BY]->(od:Device) WHERE NOT od:Retired | vp]), "
+    "head([vp = (v)<-[x:IN_VRF]-(:Interface)-[:ON]->(dd:Device) "
+    "WHERE x._retired_at IS NULL AND NOT dd:Retired | vp]))"
+)
 
 # The optional device filter of the policy and routing queries. The value is a
-# hostname, or "" for every device. A caller can leave an `optional` param out,
+# hostname or an alias in `identities`, or "" for every device. A caller can leave an `optional` param out,
 # and the param binds "".
 _DEVICE_PARAM: dict[str, Any] = {
     "name": "device",
@@ -41,19 +48,27 @@ _DEVICE_PARAM: dict[str, Any] = {
     "picker": {"label": "Device", "property": "hostname"},
 }
 
-# The hostnames of the devices that enforce rulebase `rb`, by every ownership of
-# the schema (assessment/discovery.py `_OWNERS`). The owners are the device, a VRF
-# on it, a redundancy group that it is a member of, and an interface on it.
-_RULEBASE_HOSTNAMES = (
-    "[(rb)<-[e1:ENFORCES]-(d1:Device) WHERE e1._retired_at IS NULL AND NOT d1:Retired | d1.hostname]"
+# The devices that enforce rulebase `rb`, by every ownership of the schema
+# (assessment/discovery.py `_OWNERS`). The owners are the device, a VRF on it, a
+# redundancy group that it is a member of, and an interface on it.
+_RULEBASE_OWNERS = (
+    "[(rb)<-[e1:ENFORCES]-(d1:Device) WHERE e1._retired_at IS NULL AND NOT d1:Retired | d1]"
     " + [(rb)<-[e2:ENFORCES]-(:VrfInstance)-[:ON]->(d2:Device)"
-    " WHERE e2._retired_at IS NULL AND NOT d2:Retired | d2.hostname]"
+    " WHERE e2._retired_at IS NULL AND NOT d2:Retired | d2]"
     " + [(rb)<-[e3:ENFORCES]-(:RedundancyGroup)<-[:MEMBER_OF]-(d3:Device)"
-    " WHERE e3._retired_at IS NULL AND NOT d3:Retired | d3.hostname]"
+    " WHERE e3._retired_at IS NULL AND NOT d3:Retired | d3]"
     " + [(rb)<-[e4:PROTECTED_BY]-(:Interface)-[:ON]->(d4:Device)"
-    " WHERE e4._retired_at IS NULL AND NOT d4:Retired | d4.hostname]"
+    " WHERE e4._retired_at IS NULL AND NOT d4:Retired | d4]"
 )
-_RULEBASE_ON_DEVICE = f"($device = '' OR $device IN {_RULEBASE_HOSTNAMES})"
+_RULEBASE_HOSTNAMES = f"[od IN {_RULEBASE_OWNERS} | od.hostname]"
+
+
+def _named_device(var: str) -> str:
+    """Whether the device `var` has the hostname or the alias `$device`."""
+    return f"({var}.hostname = $device OR $device IN coalesce({var}.identities, []))"
+
+
+_RULEBASE_ON_DEVICE = f"($device = '' OR any(od IN {_RULEBASE_OWNERS} WHERE {_named_device('od')}))"
 # The same hostnames, sorted and without duplicates. A device can own a rulebase
 # twice, for example directly and through its redundancy group.
 _RULEBASE_DEVICES = f"COLLECT {{ UNWIND {_RULEBASE_HOSTNAMES} AS h RETURN DISTINCT h ORDER BY h }}"
@@ -73,8 +88,8 @@ def _addresses(any_flag: str, values: str, ranges: str) -> str:
 # A route policy has no edge to its device. Its uid contains the device uid
 # (core/uid.py `route_policy`: rtpol:<device uid>:<kind>:<name>).
 _POLICY_ON_DEVICE = (
-    "($device = '' OR EXISTS { MATCH (dd:Device:Obj {hostname: $device, collection_ts: $snap}) "
-    "WHERE NOT dd:Retired AND pol.uid STARTS WITH 'rtpol:' + dd.uid + ':' })"
+    "($device = '' OR EXISTS { MATCH (dd:Device:Obj {collection_ts: $snap}) "
+    f"WHERE NOT dd:Retired AND {_named_device('dd')} AND pol.uid STARTS WITH 'rtpol:' + dd.uid + ':' }})"
 )
 
 # The optional metro filter of the Equinix queries. The value is a Fabric metro
@@ -743,21 +758,11 @@ RETURN cg.name AS connector_group, cg.location AS location, size(connectors) AS 
         "title": "ZPA connectors",
         "description": "every ZPA app connector with its group, its state at collection time "
         "(active, down, disabled or unknown) and the segments it can serve, then every private "
-        "service edge with its location and state; a named connector group lists its connectors only",
-        "params": [
-            _picker_param(
-                "connector_group",
-                "App connector group",
-                "Any app connector group",
-                "ZpaAppConnectorGroup",
-                optional=True,
-            )
-        ],
+        "service edge with its location and state",
         "cypher": f"""
 CALL {{
   MATCH (cg:ZpaAppConnectorGroup)-[h:HAS]->(conn:ZpaAppConnector:Obj)
   WHERE conn.collection_ts = $snap AND NOT conn:Retired AND h._retired_at IS NULL
-    AND ($connector_group = '' OR cg.name = $connector_group)
   OPTIONAL MATCH (seg:ZpaAppSegment)-[:SERVED_BY]->(:ZpaServerGroup)-[:USES]->(cg)
   RETURN 'app connector' AS kind, cg.name AS connector_group, cg.location AS location,
          conn.name AS name, {_ZPA_CONN_STATE} AS state, conn.control_channel_status AS status,
@@ -765,7 +770,7 @@ CALL {{
          cg AS _cg, h AS _h, conn AS _node
   UNION
   MATCH (edge:ZpaServiceEdge:Obj)
-  WHERE edge.collection_ts = $snap AND NOT edge:Retired AND $connector_group = ''
+  WHERE edge.collection_ts = $snap AND NOT edge:Retired
   RETURN 'private service edge' AS kind, null AS connector_group, edge.location AS location,
          coalesce(edge.name, edge.uid) AS name, {_ZPA_EDGE_STATE} AS state,
          edge.control_channel_status AS status, null AS private_ip, null AS segments,
@@ -939,15 +944,9 @@ ORDER BY order
         "and location groups, and its gaps: no tunnel or no site for a top-level location, and "
         "GRE tunnels that end on fewer than 2 Zscaler data centers (a private service edge is "
         "not counted)",
-        "params": [
-            _picker_param(
-                "location_group", "Location group", "Any location group", "ZiaLocationGroup", optional=True
-            )
-        ],
         "cypher": """
 MATCH (loc:ZiaLocation:Obj)
 WHERE loc.collection_ts = $snap AND NOT loc:Retired
-  AND ($location_group = '' OR EXISTS { (loc)-[:MEMBER_OF]->(:ZiaLocationGroup {name: $location_group}) })
 OPTIONAL MATCH (loc)-[po:PART_OF]->(parent:ZiaLocation) WHERE po._retired_at IS NULL
 OPTIONAL MATCH (loc)-[rp:REPRESENTS]->(site:Site) WHERE rp._retired_at IS NULL
 OPTIONAL MATCH (loc)-[mo:MEMBER_OF]->(grp:ZiaLocationGroup) WHERE mo._retired_at IS NULL
@@ -1077,13 +1076,14 @@ MATCH (rp:RoutingProcess:Obj {{proto: 'bgp'}})-[h:HAS]->(s:BgpSession)
 WHERE rp.collection_ts = $snap
   AND NOT rp:Retired AND NOT s:Retired AND h._retired_at IS NULL
 OPTIONAL MATCH (rp)-[iv:IN_VRF]->(v:VrfInstance) WHERE iv._retired_at IS NULL AND NOT v:Retired
-WITH rp, h, s, iv, v, {_VRF_DEVICE} AS d
-WHERE $device = '' OR d.hostname = $device
+WITH rp, h, s, iv, v, {_VRF_DEVICE_PATH} AS dp
+WITH *, last(nodes(dp)) AS d
+WHERE $device = '' OR {_named_device("d")}
 RETURN d.hostname AS device, coalesce(v.name, 'default') AS vrf,
        coalesce(rp.asn, s.local_asn) AS local_asn, s.peer_ip AS peer, s.peer_asn AS peer_asn,
        s.afi_safi AS afi_safi, coalesce(s.state, '') AS admin_state, s.description AS description,
        s.import_policy_name AS import_policy, s.export_policy_name AS export_policy,
-       d AS _d, v AS _v, rp AS _rp, s AS _s, h AS _h, iv AS _iv
+       d AS _d, dp AS _dp, v AS _v, rp AS _rp, s AS _s, h AS _h, iv AS _iv
 ORDER BY device, vrf, peer
 """,
     },
@@ -1098,13 +1098,15 @@ MATCH (rp:RoutingProcess:Obj {{proto: 'bgp'}})-[h:HAS]->(s:BgpSession)
 WHERE rp.collection_ts = $snap
   AND NOT rp:Retired AND NOT s:Retired AND h._retired_at IS NULL
 OPTIONAL MATCH (rp)-[iv:IN_VRF]->(v:VrfInstance) WHERE iv._retired_at IS NULL AND NOT v:Retired
-WITH rp, h, s, iv, v, {_VRF_DEVICE} AS d
-WHERE $device = '' OR d.hostname = $device
+WITH rp, h, s, iv, v, {_VRF_DEVICE_PATH} AS dp
+WITH *, last(nodes(dp)) AS d
+WHERE $device = '' OR {_named_device("d")}
 RETURN s.peer_asn AS peer_asn, count(DISTINCT s) AS sessions,
        collect(DISTINCT d.hostname) AS devices,
        collect(DISTINCT coalesce(v.name, 'default')) AS vrfs, collect(DISTINCT s.peer_ip) AS peers,
        collect(DISTINCT s) AS _s, collect(DISTINCT rp) AS _rp, collect(DISTINCT h) AS _h,
-       collect(DISTINCT v) AS _v, collect(DISTINCT iv) AS _iv, collect(DISTINCT d) AS _d
+       collect(DISTINCT v) AS _v, collect(DISTINCT iv) AS _iv, collect(DISTINCT d) AS _d,
+       collect(DISTINCT dp) AS _dp
 ORDER BY sessions DESC, peer_asn
 """,
     },
@@ -1118,8 +1120,9 @@ ORDER BY sessions DESC, peer_asn
 MATCH (rp:RoutingProcess:Obj {{proto: 'bgp'}})-[iv:IN_VRF]->(v:VrfInstance)
 WHERE rp.collection_ts = $snap
   AND NOT rp:Retired AND NOT v:Retired AND iv._retired_at IS NULL
-WITH rp, iv, v, {_VRF_DEVICE} AS d
-WHERE $device = '' OR d.hostname = $device
+WITH rp, iv, v, {_VRF_DEVICE_PATH} AS dp
+WITH *, last(nodes(dp)) AS d
+WHERE $device = '' OR {_named_device("d")}
 OPTIONAL MATCH (rp)-[h:HAS]->(s:BgpSession) WHERE h._retired_at IS NULL AND NOT s:Retired
 OPTIONAL MATCH (v)-[o:ORIGINATES]->(p:Prefix) WHERE o._retired_at IS NULL AND NOT p:Retired
 RETURN d.hostname AS device, v.name AS vrf, rp.asn AS asn, rp.router_id AS router_id,
@@ -1128,8 +1131,8 @@ RETURN d.hostname AS device, v.name AS vrf, rp.asn AS asn, rp.router_id AS route
        collect(DISTINCT CASE o.proto WHEN 'aggregate' THEN p.cidr + ' (aggregate)' ELSE p.cidr END)
          AS originated,
        coalesce(rp.redistribute_protocols, []) AS redistributes,
-       d AS _d, v AS _v, rp AS _rp, iv AS _iv, collect(DISTINCT s) AS _s, collect(DISTINCT h) AS _h,
-       collect(DISTINCT p) AS _p, collect(DISTINCT o) AS _o
+       d AS _d, dp AS _dp, v AS _v, rp AS _rp, iv AS _iv, collect(DISTINCT s) AS _s,
+       collect(DISTINCT h) AS _h, collect(DISTINCT p) AS _p, collect(DISTINCT o) AS _o
 ORDER BY device, vrf
 """,
     },
@@ -1147,12 +1150,13 @@ OPTIONAL MATCH (rp:RoutingProcess {{proto: 'bgp'}})-[iv:IN_VRF]->(v)
 WHERE iv._retired_at IS NULL AND NOT rp:Retired
 OPTIONAL MATCH (rp)-[f:FILTERED_BY {{direction: 'redistribute', protocol: 'network'}}]->(pol:RoutePolicy)
 WHERE f._retired_at IS NULL AND NOT pol:Retired
-WITH v, o, p, rp, iv, f, pol, {_VRF_DEVICE} AS d
-WHERE $device = '' OR d.hostname = $device
+WITH v, o, p, rp, iv, f, pol, {_VRF_DEVICE_PATH} AS dp
+WITH *, last(nodes(dp)) AS d
+WHERE $device = '' OR {_named_device("d")}
 RETURN d.hostname AS device, v.name AS vrf, p.cidr AS prefix, p.af AS af, o.proto AS statement,
        p.summary_only AS summary_only, p.as_set AS as_set,
        CASE o.proto WHEN 'network' THEN pol.name ELSE null END AS route_map,
-       d AS _d, v AS _v, o AS _o, p AS _p, rp AS _rp, iv AS _iv, f AS _f, pol AS _pol
+       d AS _d, dp AS _dp, v AS _v, o AS _o, p AS _p, rp AS _rp, iv AS _iv, f AS _f, pol AS _pol
 ORDER BY device, vrf, prefix
 """,
     },
@@ -1176,14 +1180,15 @@ OPTIONAL MATCH (pin)-[hi:HAS_RULE]->(ei:RoutePolicyEntry)-[ri:REFERENCES]->(pli:
 WHERE hi._retired_at IS NULL AND ri._retired_at IS NULL AND NOT pli:Retired
 OPTIONAL MATCH (pout)-[ho:HAS_RULE]->(eo:RoutePolicyEntry)-[ro:REFERENCES]->(plo:RoutePolicy)
 WHERE ho._retired_at IS NULL AND ro._retired_at IS NULL AND NOT plo:Retired
-WITH rp, h, s, iv, v, fi, pin, fo, pout, hi, ei, ri, pli, ho, eo, ro, plo, {_VRF_DEVICE} AS d
-WHERE $device = '' OR d.hostname = $device
+WITH rp, h, s, iv, v, fi, pin, fo, pout, hi, ei, ri, pli, ho, eo, ro, plo, {_VRF_DEVICE_PATH} AS dp
+WITH *, last(nodes(dp)) AS d
+WHERE $device = '' OR {_named_device("d")}
 RETURN d.hostname AS device, coalesce(v.name, 'default') AS vrf, s.peer_ip AS peer, s.peer_asn AS peer_asn,
        s.import_policy_name AS import_policy, s.import_policy_kind AS import_kind,
        pin IS NOT NULL AS import_resolved, collect(DISTINCT pli.name) AS import_matches,
        s.export_policy_name AS export_policy, s.export_policy_kind AS export_kind,
        pout IS NOT NULL AS export_resolved, collect(DISTINCT plo.name) AS export_matches,
-       d AS _d, v AS _v, rp AS _rp, s AS _s, h AS _h, iv AS _iv, fi AS _fi, pin AS _pin, fo AS _fo,
+       d AS _d, dp AS _dp, v AS _v, rp AS _rp, s AS _s, h AS _h, iv AS _iv, fi AS _fi, pin AS _pin, fo AS _fo,
        pout AS _pout, collect(DISTINCT hi) AS _hi, collect(DISTINCT ei) AS _ei, collect(DISTINCT ri) AS _ri,
        collect(DISTINCT pli) AS _pli, collect(DISTINCT ho) AS _ho, collect(DISTINCT eo) AS _eo,
        collect(DISTINCT ro) AS _ro, collect(DISTINCT plo) AS _plo
@@ -1666,13 +1671,15 @@ ORDER BY metro, ibx, fabric_port
         "key": "equinix-circuits",
         "group": "equinix",
         "title": "Circuits",
-        "description": "the circuits with an end in a metro that are not ended: both ends, the VLAN "
-        "tag per side, and whether the reasoner drew the link",
+        "description": "the circuits with an end in a metro, without the ended circuits and the "
+        "Network Edge device links: both ends, the VLAN tag per side, and whether the reasoner drew "
+        "the link",
         "params": [_METRO_PARAM],
         "cypher": f"""
 MATCH (vc:VirtualCircuit:Obj)
 WHERE vc.collection_ts = $snap AND NOT vc:Retired
   AND NOT toUpper(coalesce(vc.state, '')) IN {_ENDED_CIRCUIT_STATES}
+  AND coalesce(vc.type, '') <> 'DEVICE_LINK'
 OPTIONAL MATCH (vc)-[ae:A_END]->(a) WHERE ae._retired_at IS NULL AND NOT a:Retired
 OPTIONAL MATCH (vc)-[ze:Z_END]->(z) WHERE ze._retired_at IS NULL AND NOT z:Retired
 WITH vc, a, z, ae, ze, {_END_METRO.format(e="a")} AS a_metro, {_END_METRO.format(e="z")} AS z_metro
@@ -1753,12 +1760,14 @@ ORDER BY device
         "key": "equinix-device-links",
         "group": "equinix",
         "title": "Network Edge device links",
-        "description": "each pair of members of a device link group, and whether the reasoner drew the link",
+        "description": "each pair of members of a device link group that is not ended, and whether "
+        "the reasoner drew the link",
         "params": [_METRO_PARAM],
         "cypher": f"""
 MATCH (vc:VirtualCircuit:Obj {{type: 'DEVICE_LINK'}})-[ae:A_END]->(a:Interface),
       (vc)-[ze:Z_END]->(z:Interface)
 WHERE vc.collection_ts = $snap AND NOT vc:Retired
+  AND NOT toUpper(coalesce(vc.state, '')) IN {_ENDED_CIRCUIT_STATES}
   AND ae._retired_at IS NULL AND ze._retired_at IS NULL
 OPTIONAL MATCH (ad:Obj) WHERE ad.uid = a.edge_device_uid AND ad.collection_ts = $snap AND ad:Device
 OPTIONAL MATCH (zd:Obj) WHERE zd.uid = z.edge_device_uid AND zd.collection_ts = $snap AND zd:Device
@@ -1885,6 +1894,56 @@ for _entry in QUERIES:
         _entry["section"], _entry["title"], _entry["keywords"] = _ZSCALER_LAYOUT[_entry["key"]]
 
 
+# The columns whose values identify one row of an entry in every run
+# (query_compare.py). A comparison of 2 runs pairs the rows on these columns.
+ROW_KEYS: dict[str, list[str]] = {
+    "mtu-evidence": ["subject_uid", "evidence_uid"],
+    "overview": ["label"],
+    "devices": ["hostname"],
+    "application-inventory": ["uid"],
+    "find-vlan": ["vlan"],
+    "cabling": ["device_a", "port_a", "device_b", "port_b"],
+    "segments": ["uid"],
+    "wlans": ["ssid"],
+    "device-neighbors": ["device"],
+    "endpoints": ["mac"],
+    "find-ip": ["uid"],
+    "prefixes": ["prefix", "l3dom"],
+    "ipam-register": ["prefix"],
+    "firewall": ["device", "rulebase", "interface", "direction", "rule"],
+    "bgp-sessions": ["device", "vrf", "peer"],
+    "bgp-peers-by-asn": ["peer_asn"],
+    "bgp-per-vrf": ["device", "vrf"],
+    "bgp-originated": ["device", "vrf", "prefix", "statement"],
+    "bgp-session-policies": ["device", "vrf", "peer"],
+    "prefix-lists": ["policy_uid", "seq"],
+    "prefix-in-policies": ["policy_uid", "seq"],
+    "sdwan-edges": ["edge"],
+    "sdwan-wan-links": ["edge", "link"],
+    "sdwan-carriers": ["carrier", "kind"],
+    "sdwan-topology": ["edge"],
+    "sdwan-segments": ["enterprise", "segment"],
+    "sdwan-link-steering": ["edge", "rule", "link"],
+    "sdwan-gaps": ["edge"],
+    "naming": ["serial"],
+    "zpa-user-group": ["user_group"],
+    "zpa-connector-group": ["connector_group"],
+    "zpa-connectors": ["kind", "connector"],
+    "zpa-policy-rules": ["policy", "rule"],
+    "zpa-segments-at-risk": ["segment_group", "segment"],
+    "zia-location-group": ["location"],
+    "zia-dc-users": ["location"],
+    "zia-forwarding-rules": ["rule"],
+    "zia-location-egress": ["location"],
+    "equinix-fabric-ports": ["metro", "ibx", "fabric_port"],
+    "equinix-unbound-ports": ["metro", "ibx", "fabric_port"],
+    "equinix-circuits": ["circuit"],
+    "equinix-circuit-cables": ["circuit", "a_device", "a_port"],
+    "equinix-ended-circuits": ["circuit"],
+    "equinix-network-edge": ["device"],
+    "equinix-device-links": ["link_group", "a_device", "a_interface"],
+}
+
 # The name the rail and the palette show for each group.
 GROUP_TITLES: dict[str, str] = {
     "inventory": "Inventory",
@@ -1978,4 +2037,6 @@ def catalog() -> list[dict[str, Any]]:
         if entry["key"].startswith("scenario-") and entry["key"] in _ZSCALER_LAYOUT:
             entry["section"], entry["title"], entry["keywords"] = _ZSCALER_LAYOUT[entry["key"]]
         entry["group_title"] = GROUP_TITLES.get(entry["group"], entry["group"])
+        if entry["key"] in ROW_KEYS:
+            entry["row_key"] = list(ROW_KEYS[entry["key"]])
     return _library_order(entries)

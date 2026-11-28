@@ -3,34 +3,9 @@
 import { useId, useState } from "react";
 import type { QueryResult } from "../api/types";
 import { useNamer } from "../shell/deviceNames";
+import type { CompareView } from "./compareModel";
 import { pickable, type PickMode } from "./resultSelection";
-
-/** A cell's values: a list of plain values item by item, so the table joins them with commas
- *  and names each device uid on its own; any other value as one item. */
-function items(v: unknown): unknown[] {
-  return Array.isArray(v) && v.every((x) => x === null || typeof x !== "object") ? v : [v];
-}
-
-/** A value as text on one line: a list joins its items with commas and a map lists its `key: value` pairs. A list
- *  or map inside another keeps its brackets, on the same line. No value adds a line break: the cell keeps the line
- *  breaks of a text value only. */
-function fmt(v: unknown, nested = false): string {
-  if (v === null || v === undefined) return "";
-  if (Array.isArray(v)) {
-    const inner = v
-      .map((x) => fmt(x, true))
-      .filter((x) => x !== "")
-      .join(", ");
-    return nested ? `[${inner}]` : inner;
-  }
-  if (typeof v === "object") {
-    const inner = Object.entries(v as Record<string, unknown>)
-      .map(([k, x]) => `${k}: ${fmt(x, true)}`)
-      .join(", ");
-    return nested ? `{${inner}}` : inner;
-  }
-  return String(v);
-}
+import { cellTexts } from "./rowValues";
 
 /** The row count line, also used by the result card head. */
 export function rowCountText(result: QueryResult | null): string {
@@ -47,31 +22,40 @@ export function rowCountText(result: QueryResult | null): string {
  * focused node.
  *
  * `bare` leaves out the row count and the truncation notice, for an owner that
- * shows them in its own head.
+ * shows them in its own head. `shown` holds the indexes of the rows to show, in
+ * row order. The cursor, the picks and the row ids keep the row index.
+ *
+ * With `compare`, the first column holds the state of each row, and a changed
+ * cell holds the value of the older run and the value of the newer run.
  */
-export function ResultsTable({ result, picked, hits, onPick, bare = false }: {
+export function ResultsTable({ result, picked, hits, onPick, shown, compare, bare = false }: {
   result: QueryResult | null;
   picked?: ReadonlySet<number>;
   hits?: ReadonlySet<number>;
   onPick?: (index: number, mode: PickMode) => void;
+  shown?: readonly number[] | null;
+  compare?: CompareView;
   bare?: boolean;
 }) {
   // a device uid in a cell shows as the hostname, with the uid in the tooltip
   const name = useNamer();
   const rowCount = result?.data.length ?? 0;
+  const order = shown ?? result?.data.map((_, i) => i) ?? [];
   const idBase = useId();
   const [cursor, setCursor] = useState(0);
   const selectable = !!onPick && !!result && result.data.some((r) => pickable(r));
-  const at = Math.min(cursor, Math.max(0, rowCount - 1));
+  // the cursor is a position in `order`
+  const pos = Math.min(cursor, Math.max(0, order.length - 1));
+  const at = order[pos] ?? 0;
 
   function onKeyDown(e: React.KeyboardEvent) {
-    if (!result || !onPick) return;
+    if (!result || !onPick || order.length === 0) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      setCursor(Math.max(0, Math.min(rowCount - 1, at + (e.key === "ArrowDown" ? 1 : -1))));
+      setCursor(Math.max(0, Math.min(order.length - 1, pos + (e.key === "ArrowDown" ? 1 : -1))));
     } else if (e.key === "Home" || e.key === "End") {
       e.preventDefault();
-      setCursor(e.key === "Home" ? 0 : rowCount - 1);
+      setCursor(e.key === "Home" ? 0 : order.length - 1);
     } else if (e.key === " ") {
       e.preventDefault();
       onPick(at, e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "one");
@@ -86,7 +70,7 @@ export function ResultsTable({ result, picked, hits, onPick, bare = false }: {
           More than {rowCount} rows
         </div>
       )}
-      {!result || rowCount === 0 ? (
+      {!result || order.length === 0 ? (
         <div className="tableempty">{result ? "No rows" : "No result"}</div>
       ) : (
         <table
@@ -104,6 +88,7 @@ export function ResultsTable({ result, picked, hits, onPick, bare = false }: {
         >
           <thead>
             <tr>
+              {compare && <th>State</th>}
               {result.columns.map((c) => (
                 <th key={c}>{c}</th>
               ))}
@@ -111,7 +96,7 @@ export function ResultsTable({ result, picked, hits, onPick, bare = false }: {
           </thead>
           <tbody>
             {/* rows are never reordered */}
-            {result.data.map((d, i) => (
+            {order.map((i) => [result.data[i], i] as const).map(([d, i], p) => (
               <tr
                 key={i}
                 {...(selectable
@@ -130,19 +115,27 @@ export function ResultsTable({ result, picked, hits, onPick, bare = false }: {
                         if (e.shiftKey) e.preventDefault();
                       },
                       onClick: (e: React.MouseEvent) => {
-                        setCursor(i);
+                        setCursor(p);
                         onPick?.(i, e.shiftKey ? "range" : e.ctrlKey || e.metaKey ? "toggle" : "one");
                       },
                     }
                   : {})}
               >
+                {compare && <td className={`rt-state rt-state-${compare.states[i]}`}>{compare.states[i]}</td>}
                 {d.row.map((v, j) => {
-                  const values = items(v).map((x) => fmt(x)).filter((x) => x !== "");
+                  const values = cellTexts(v);
                   const text = values.join(", ");
                   const shown = values.map(name).join(", ");
+                  const old = compare?.changed[i]?.has(j) ? cellTexts(compare.oldRows[i]?.[j]).map(name).join(", ") || "none" : null;
                   return (
                     <td key={j} className={j > 0 ? "dim" : undefined} title={shown === text ? undefined : text}>
-                      {shown}
+                      {old === null ? (
+                        shown
+                      ) : (
+                        <>
+                          <del className="rt-old">{old}</del> <ins className="rt-new">{shown}</ins>
+                        </>
+                      )}
                     </td>
                   );
                 })}

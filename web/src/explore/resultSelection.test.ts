@@ -40,6 +40,14 @@ describe("pick", () => {
   });
 });
 
+describe("pick under a row filter", () => {
+  it("adds the kept rows of a range only", () => {
+    const rows: ResultRow[] = [0, 1, 2, 3].map((i) => ({ row: [i], nodes: [`n${i}`] }));
+    const one = pick(EMPTY_SELECTION, rows, 0, "one", new Set([0, 2, 3]));
+    expect([...pick(one, rows, 3, "range", new Set([0, 2, 3])).picked].sort()).toEqual([0, 2, 3]);
+  });
+});
+
 describe("derived values", () => {
   it("finds the hit rows of a node", () => {
     const index = hitIndex(ROWS);

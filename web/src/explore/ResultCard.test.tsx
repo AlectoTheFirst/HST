@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { mockApi } from "../test/fetchMock";
 import { GRAPH, hub, RESULT } from "../test/resultFixture";
 import type { QueryResult } from "../api/types";
-import { ResultCard, VIEW_KEY } from "./ResultCard";
+import { ResultCard, rowRequests, VIEW_KEY } from "./ResultCard";
 
 const DETAIL = (uid: string, groups: { type: string; direction: "out" | "in"; label: string; count: number }[]) => ({
   snapshot: 1,
@@ -207,7 +207,7 @@ describe("ResultCard", () => {
     await user.click(group);
     tree().focus();
     await user.keyboard("l");
-    await user.click(await within(tree()).findByText("Load 2 more from the snapshot"));
+    await user.click(await within(tree()).findByText("Load 1 more from the snapshot"));
     const added = await within(tree()).findByText("ge-0/0/9");
     expect(added.closest("[role=treeitem]")).toHaveTextContent("snapshot");
     expect(within(tree()).queryByText(/Load .* more from the snapshot/)).toBeNull();
@@ -268,6 +268,133 @@ describe("ResultCard", () => {
     // the roots are the payload nodes
     const roots = within(tree()).getAllByRole("treeitem").filter((i) => i.getAttribute("aria-level") === "1");
     expect(roots).toHaveLength(GRAPH.nodes.length);
+  });
+
+  it("filters the rows of the table and the roots of the tree, a list cell item by item", async () => {
+    mockApi(mockDetails());
+    const user = userEvent.setup();
+    const result = {
+      ...RESULT,
+      data: [RESULT.data[0], { ...RESULT.data[1], row: ["r2", ["ge-0/0/1", "xe-0/1/0"], "10.0.0.2"] }],
+    };
+    renderCard(result);
+    await loaded();
+    await user.type(screen.getByRole("searchbox", { name: "Filter rows" }), "xe-0/1");
+    const roots = within(tree()).getAllByRole("treeitem").filter((i) => i.getAttribute("aria-level") === "1");
+    expect(roots.map((r) => r.textContent)).toEqual([expect.stringContaining("r2")]);
+    expect(roots[0]).toHaveAttribute("aria-posinset", "1");
+    expect(roots[0]).toHaveAttribute("aria-setsize", "1");
+    await user.click(screen.getByRole("button", { name: "Table" }));
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("xe-0/1/0");
+  });
+
+  it("shows a row past the graph cap as a row item, and loads it as a root with result branches", async () => {
+    const asked: unknown[] = [];
+    mockApi({
+      ...mockDetails(),
+      "POST /api/explore/elements": (req) => {
+        asked.push(req.body);
+        return {
+          body: {
+            graph: {
+              nodes: [
+                { id: "d9", labels: ["Device", "Obj"], properties: { uid: "dev:r9", hostname: "r9" } },
+                GRAPH.nodes.find((n) => n.id === "s1"),
+              ],
+              relationships: [{ id: "r99", type: "LOCATED_IN", start: "d9", end: "s1", properties: {} }],
+              truncated: false,
+            },
+          },
+        };
+      },
+    });
+    const user = userEvent.setup();
+    renderCard({
+      ...RESULT,
+      data: [...RESULT.data, { row: ["r9", "ams", ""], nodes: ["s1"], dropped: { nodes: ["d9"], relationships: ["r99"] } }, { row: ["r8", "lon", ""], nodes: [], dropped: { nodes: ["d9"], relationships: [] } }],
+      graph: { ...GRAPH, truncated: true },
+    });
+    await loaded();
+    const item = within(tree()).getByText("r8, lon").closest("[role=treeitem]")!;
+    expect(item).toHaveTextContent("not loaded");
+    await user.click(item);
+    await waitFor(() => expect(active()).toHaveTextContent("r9"));
+    expect(asked).toEqual([{ nodes: ["d9"], relationships: [] }]);
+    expect(within(tree()).queryByText("r8, lon")).toBeNull();
+    await loaded();
+    const items = within(tree()).getAllByRole("treeitem");
+    const at = items.indexOf(active());
+    // the relationship of the row load is a result relationship
+    expect(items.slice(at + 1).find((i) => i.textContent?.includes("LOCATED_IN"))).toHaveTextContent("LOCATED_IN to Site (1)");
+  });
+
+  it("loads the dropped ids of the rows under a root into its branches", async () => {
+    const asked: unknown[] = [];
+    mockApi({
+      ...mockDetails(),
+      "POST /api/explore/elements": (req) => {
+        asked.push(req.body);
+        return {
+          body: {
+            graph: {
+              nodes: [GRAPH.nodes[0], { id: "i9", labels: ["Interface", "Obj"], properties: { uid: "dev:r1/if/xe-9", name: "xe-9" } }],
+              relationships: [{ id: "r90", type: "HAS_INTERFACE", start: "d1", end: "i9", properties: {} }],
+              truncated: false,
+            },
+          },
+        };
+      },
+    });
+    const user = userEvent.setup();
+    renderCard({
+      ...RESULT,
+      data: [...RESULT.data, { row: ["r1", "xe-9", ""], nodes: ["d1"], dropped: { nodes: ["i9"], relationships: ["r90"] } }],
+      graph: { ...GRAPH, truncated: true },
+    });
+    await loaded();
+    const load = within(tree()).getByText("Load 1 row").closest("[role=treeitem]")!;
+    expect(load).toHaveAttribute("aria-level", "2");
+    await user.click(load);
+    await waitFor(() => expect(within(tree()).queryByText("Load 1 row")).toBeNull());
+    expect(asked).toEqual([{ nodes: ["i9"], relationships: ["r90"] }]);
+    expect(active()).toHaveTextContent("r1");
+    expect(within(tree()).getByText(/HAS_INTERFACE/).closest("[role=treeitem]")).toHaveTextContent("HAS_INTERFACE to Interface (2 in result");
+  });
+
+  it("splits the ids of a row load into requests of weight 300", () => {
+    const rows = [
+      {
+        row: [],
+        nodes: [],
+        dropped: {
+          nodes: Array.from({ length: 250 }, (_, i) => `n${i}`),
+          relationships: Array.from({ length: 100 }, (_, i) => `r${i}`),
+        },
+      },
+    ];
+    const asks = rowRequests(rows, [0], new Set(["n0"]), new Set(["r0"]));
+    expect(asks.map((a) => a.nodes.length + 2 * a.relationships.length)).toEqual([300, 147]);
+    expect(asks.flatMap((a) => a.nodes)).toHaveLength(249);
+    expect(asks.flatMap((a) => a.relationships)).toHaveLength(99);
+  });
+
+  it("filters the tree by node type and by property value", async () => {
+    mockApi(mockDetails());
+    const user = userEvent.setup();
+    renderCard();
+    await loaded();
+    await user.click(screen.getByText("Types"));
+    await user.click(screen.getByRole("checkbox", { name: "IpAddress" }));
+    const shown = () => within(tree()).getAllByRole("treeitem").map((i) => i.textContent ?? "");
+    await waitFor(() => expect(shown().some((t) => t.includes("10.0.0.2"))).toBe(true));
+    expect(shown().some((t) => t.includes("ams"))).toBe(false);
+    await user.click(screen.getByRole("checkbox", { name: "IpAddress" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Property" }), "code");
+    await user.type(screen.getByRole("searchbox", { name: "Value" }), "ams");
+    await waitFor(() => expect(shown().some((t) => t.includes("ams"))).toBe(true));
+    expect(shown().some((t) => t.includes("10.0.0.1"))).toBe(false);
   });
 
   it("flags a truncated graph", () => {
