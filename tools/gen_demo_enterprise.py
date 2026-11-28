@@ -9,8 +9,9 @@ VyOS collector (src/hst/collectors/vyos.py), which the script imports from src/.
 
 Every label, property name and relationship type comes from fixtures/mini-dc.yaml,
 fixtures/mini-enterprise.yaml and fixtures/equinix-site.yaml in the HST repository, except the
-Oslo office's router, whose nodes and relationships are the VyOS collector's own batch for a
-synthetic payload (`vyos_payload`).
+Oslo office's router and the Gaia side of the VSX gateway of each data center. Their nodes and
+relationships are the batches of the VyOS collector and of the Check Point gateway collector for
+the synthetic payloads `vyos_payload` and `cp_gateway_payload`.
 The output is YAML written as one JSON flow mapping per line, which PyYAML reads as is.
 Addressing is RFC 1918 and documentation space only; every name is invented.
 
@@ -479,6 +480,7 @@ class Estate:
         self.office_mgmt: dict[str, str] = {}
         self.border_lo: dict[str, str] = {}  # dc -> border-01 lo0 ip uid
         self.cp_gateway: dict[str, str] = {}
+        self.deferred: list[tuple[str, object]] = []
         self.leaf_if: dict[str, list[str]] = {}
         self.esx_hosts: dict[str, list[str]] = {}
         self.app_component: dict[tuple[str, str], str] = {}
@@ -549,6 +551,8 @@ class Estate:
         # vyos_office and fr5_internet_edges run last.
         self.vyos_office()
         self.fr5_internet_edges()
+        for host, rel in self.deferred:
+            self.copy_rel(rel, host)
         return g
 
     def providers(self) -> None:
@@ -662,8 +666,8 @@ class Estate:
                 role="vpc-peer-link",
             )
 
-        # Check Point gateway
-        fw_pfx = g.prefix("corp", f"{base}.250.0/29", "service", f"{code}-fw-svc", parent=agg)
+        # Check Point VSX gateway
+        fw_pfx = g.prefix("corp", f"{base}.250.0/28", "service", f"{code}-fw-svc", parent=agg)
         # the ACI VRF is the one routing table every leaf forwards in; its gateway interfaces are
         # placed on the leaf each attached device hangs off (the fabric's anycast gateway, drawn once)
         # contract_bypass "": the demo fabric uses no vzAny contract, preferred group or ESG, so an
@@ -678,24 +682,21 @@ class Estate:
         self.aci_vrf = getattr(self, "aci_vrf", {})
         self.aci_vrf[code] = vrf_aci
         self.ctx_ifaces[code] = []
-        # the firewall service bridge domain: gateway on leaf-01, the Check Point gateway on it,
-        # the Check Point default route back to the fabric
+        # the firewall service bridge domain: gateway on leaf-01, virtual system 1 of the VSX
+        # gateway on it, its default route back to the fabric
         fw_svi = g.iface(leafs[0], "vlan250", "vlan250", "svi", vlan=250)
         g.connected(vrf_aci, fw_svi, f"{base}.250.1", fw_pfx)
-        fw_ip = g.ip("corp", f"{base}.250.10", fw_pfx, name=f"{code}-cpfw01-inside")
-        fw = g.device(site, f"{code}-cpfw-01", "checkpoint", "firewall", "checkpoint", "CP", f"{base}.0.41")
+        fw = g.device(
+            site, f"{code}-cpfw-01", "checkpoint-gaia", "firewall", "checkpoint", "CP", f"{base}.0.41"
+        )
         self.cp_gateway[code] = fw
-        p1 = g.port(fw, "eth1", "eth1", 10000)
+        fw_mac = g.mac(f"{code}-cpfw01", "00:1c:7f")
+        fw_port = self.checkpoint_vsx(code, base, fw_mac)
         leaf_port = g.port(leafs[0], "eth1-1", "ethernet1/1", 10000)
         g.iface(leafs[0], "eth1-1", "ethernet1/1", "phys", port=leaf_port)
-        g.cable(leaf_port, p1)
-        fi = g.iface(fw, "eth1", "eth1", "phys", port=p1)
-        fw_vrf = g.vrf(f"vrf:dev:{code}-cpfw-01:default", "default", self.rdom["corp"])
-        g.rel("HAS_IP", fi, fw_ip)
-        g.rel("IN_VRF", fi, fw_vrf)
-        g.rel("ORIGINATES", fw_vrf, fw_pfx, props={"proto": "connected"})
-        g.route(fw_vrf, self.corp_default, "STATIC_ROUTE", next_hop=f"{base}.250.1", iface=fi)
-        fw_mac = g.mac(f"{code}-cpfw01", "00:1c:7f")
+        g.cable(leaf_port, fw_port)
+        # the endpoint of the gateway interface as the APIC collector writes the learned endpoint
+        fw_ip = g.ip("corp", f"{base}.250.10", fw_pfx, name=f"{code}-cpfw01-inside")
         ep = g.node(
             "Endpoint",
             f"ep:corp:{fw_mac.replace(':', '')}",
@@ -2191,7 +2192,7 @@ class Estate:
         g, v = self.g, self.v
         code = dc["code"]
         g.sec(f"{code} Check Point policy")
-        mgmt, domain = "cpmgmt-01", "smc"
+        mgmt, domain = CP_MGMT, CP_DOMAIN
         mg = f"cp:{mgmt}:{domain}"
         dom = {"uid": domain, "name": "SMC User", "domain-type": "domain"}
 
@@ -2224,18 +2225,38 @@ class Estate:
             )
             for action in ("accept", "drop")
         }
-        # the gateway is the installation target of the package
-        gw_api = f"gw-{code}-cpfw-01"
+        # the VSX gateway object and its virtual system 1, the installation target of the package
+        gw_api, vs_api = f"gw-{code}-cpfw-01", f"vs-{code}-cpfw-01-1"
+        g.node(
+            "Device",
+            f"dev:{code}-cpfw-01",
+            cp_type="CpmiVsxNetobj",
+            cp_uid=f"{mg}:{gw_api}",
+            cp_raw_uid=gw_api,
+        )
+        vs_name = f"{code}-vs-01"
         gateways = [
             g.node(
                 "Device",
-                f"dev:{code}-cpfw-01",
-                cp_type="simple-gateway",
-                cp_uid=f"{mg}:{gw_api}",
-                cp_raw_uid=gw_api,
+                f"dev:{vs_name}",
+                hostname=vs_name,
+                platform="checkpoint",
+                role="firewall",
+                cp_type="CpmiVsNetobj",
+                cp_uid=f"{mg}:{vs_api}",
+                cp_raw_uid=vs_api,
+                identities=[vs_name],
             )
         ]
-        install_on = [gw_api]
+        install_on = [vs_api]
+        # a rule installed on every target of the package names the Policy Targets object
+        policy_targets = g.node(
+            "CpPolicyObject",
+            f"{mg}:policy-targets",
+            checkpoint_envelope=envelope(
+                {"uid": "policy-targets", "name": "Policy Targets", "type": "Global", "domain": dom}
+            ),
+        )
         layer_api = f"pkg-{code}-access"
         rb = g.node(
             "FwRulebase",
@@ -2245,9 +2266,14 @@ class Estate:
             vendor="checkpoint",
             default_action="drop",
             match_context="device",
+            configured_revision=f"{CP_REVISION[0]}|{CP_REVISION[1]}",
             checkpoint_envelope=envelope(
                 {
                     "uid": layer_api,
+                    "meta-info": {
+                        "last-modify-time": {"posix": CP_REVISION[0]},
+                        "last-modifier": CP_REVISION[1],
+                    },
                     "name": f"{code}-access",
                     "type": "access-layer",
                     "domain": dom,
@@ -2389,7 +2415,7 @@ class Estate:
                         "source-negate": False,
                         "destination-negate": False,
                         "service-negate": False,
-                        "install-on": install_on,
+                        "install-on": [api_uid(policy_targets)],
                         "time": [api_uid(any_obj)],
                         "vpn": [api_uid(any_obj)],
                         "content": [api_uid(any_obj)],
@@ -2555,6 +2581,73 @@ class Estate:
         g.rel("DST", redirect_rule, servers)
         g.rel("REDIRECTS_VIA", redirect_rule, f"vrf:aci:{dc['fabric']}:tn-PROD:fw-redirect")
 
+    # ------------------------------------------------- collector batches ---
+    def copy_batch(self, batch, host: str, shared: frozenset[str] = frozenset()) -> None:
+        """Copy the nodes and relationships of one collector batch into the estate as the
+        collector wrote them. A uid that the estate already holds stops the generator,
+        except a uid in `shared`, whose properties are merged. A relationship to a node of
+        another source waits in `deferred` until `build` has written every node."""
+        g = self.g
+        if batch.warnings:
+            raise ValueError(f"{host}: the collector warned: {batch.warnings}")
+        mine: set[str] = set()
+        for rec in sorted(batch.nodes, key=lambda n: (n.label, n.uid)):
+            if rec.uid in g.nodes and rec.uid not in mine and rec.uid not in shared:
+                raise ValueError(f"{host}: the collector's uid {rec.uid} is already in the estate")
+            mine.add(rec.uid)
+            g.node(rec.label, rec.uid, **rec.props)
+        for rel in sorted(
+            batch.rels,
+            key=lambda r: (r.rel_type, r.start_uid, r.end_uid, json.dumps(r.key, sort_keys=True)),
+        ):
+            if rel.start_uid in g.nodes and rel.end_uid in g.nodes:
+                self.copy_rel(rel, host)
+            else:
+                self.deferred.append((host, rel))
+
+    def copy_rel(self, rel, host: str) -> None:
+        """Copy one relationship of a collector batch. Its 2 nodes are in the estate."""
+        g = self.g
+        if (g.nodes[rel.start_uid][0], g.nodes[rel.end_uid][0]) != (rel.start_label, rel.end_label):
+            raise ValueError(f"{host}: label mismatch on {rel.rel_type} {rel.start_uid} -> {rel.end_uid}")
+        g.rel(
+            rel.rel_type, rel.start_uid, rel.end_uid, props=dict(rel.props) or None, key=dict(rel.key) or None
+        )
+
+    # ------------------------------------------------- Check Point VSX gateway ---
+    def checkpoint_vsx(self, code: str, base: str, mac: str) -> str:
+        """The Gaia side of the data center's VSX gateway `{code}-cpfw-01` with virtual system 1.
+
+        The synthetic payload `cp_gateway_payload` goes through
+        `hst.collectors.checkpoint_gateway.normalize_checkpoint_gateway`, and the batch is
+        copied in as it comes. The payload holds the VSX evidence of the installation of the
+        data center's policy package on virtual system 1. The management side (the gateway
+        and virtual system objects, the package and its layer) is written by
+        `checkpoint_policy`. Returns the uid of the port eth1 of the gateway."""
+        if str(SRC) not in sys.path:
+            sys.path.insert(0, str(SRC))
+        from hst.collectors.checkpoint_gateway import CpGatewayConfig, normalize_checkpoint_gateway
+
+        host = f"{code}-cpfw-01"
+        self.g.sec(f"{code} Check Point VSX gateway (collector normalization)")
+        config = CpGatewayConfig(
+            host=f"{base}.0.41",
+            auth={"method": "password", "username": "hst-reader", "password": "demo"},
+            estate=ORG,
+            management_authority_uid=f"cp:{CP_MGMT}:{CP_DOMAIN}",
+            management_domain_uid=CP_DOMAIN,
+            appliance_uid=f"gw-{host}",
+            observation_uid=host,
+            vsid_gateway_object_uids={1: f"vs-{host}-1"},
+            expert_shell_account="hst-reader",
+            cluster_mode="standalone",
+        )
+        batch = normalize_checkpoint_gateway(cp_gateway_payload(code, base, mac), config, l2fabric=code)
+        device = f"dev:{host}"
+        self.copy_batch(batch, host, frozenset({device}))
+        (port,) = [rec.uid for rec in batch.nodes if rec.label == "Port" and rec.props.get("name") == "eth1"]
+        return port
+
     # ------------------------------------------------------------- Oslo, VyOS ---
     def vyos_office(self) -> None:
         """The Oslo office: one dual-stack VyOS router, in every version.
@@ -2580,27 +2673,7 @@ class Estate:
         code, host = VYOS_SITE["code"], VYOS_HOST
         g.sec(f"{code} VyOS router (collector normalization)")
         batch = normalize_vyos(vyos_payload(), l3dom=code, l2fabric=code, scope=f"vyos:{host}")
-        if batch.warnings:
-            raise ValueError(f"{host}: the collector warned: {batch.warnings}")
-        mine: set[str] = set()
-        for rec in sorted(batch.nodes, key=lambda n: (n.label, n.uid)):
-            if rec.uid in g.nodes and rec.uid not in mine:
-                raise ValueError(f"{host}: the collector's uid {rec.uid} is already in the estate")
-            mine.add(rec.uid)
-            g.node(rec.label, rec.uid, **rec.props)
-        for rel in sorted(
-            batch.rels,
-            key=lambda r: (r.rel_type, r.start_uid, r.end_uid, json.dumps(r.key, sort_keys=True)),
-        ):
-            if (g.nodes[rel.start_uid][0], g.nodes[rel.end_uid][0]) != (rel.start_label, rel.end_label):
-                raise ValueError(f"{host}: label mismatch on {rel.rel_type} {rel.start_uid} -> {rel.end_uid}")
-            g.rel(
-                rel.rel_type,
-                rel.start_uid,
-                rel.end_uid,
-                props=dict(rel.props) or None,
-                key=dict(rel.key) or None,
-            )
+        self.copy_batch(batch, host)
 
         g.sec(f"{code} site and endpoints")
         dev = f"dev:{host}"
@@ -2784,6 +2857,87 @@ VYOS_PARTNER_NET = "172.20.0.0/16"
 VYOS_UNINSTALLED_NET = "192.0.2.0/25"
 # the RIB reads the collector's fetch records, each one `ok`: the main table and table 100
 VYOS_RIB_READS = ("routes", "routes6", "routes_table_100", "routes6_table_100")
+
+
+CP_MGMT = "cpmgmt-01"
+CP_DOMAIN = "smc"
+# The policy revision of each data center layer, "{posix}|{last-modifier}" as the management
+# collector reads it, and the install time that `fw stat -s` reports for it.
+CP_REVISION = (1795845600, "netops")
+CP_INSTALLED_AT = "28Nov2026 06:00:00"
+
+
+def cp_gateway_payload(code: str, base: str, mac: str) -> dict:
+    """The Gaia capture of `{code}-cpfw-01`: the clish and `vsx stat -v` outputs, the
+    `ip -j` outputs of virtual system 1 and the `fw stat -s` output, and the VSX evidence
+    of the installation of `{code}-policy` on virtual system 1."""
+    host = f"{code}-cpfw-01"
+    revision = f"{CP_REVISION[0]}|{CP_REVISION[1]}"
+    return {
+        "clish -c 'show hostname'": host,
+        "clish -c 'show version osedition'": (
+            "Product version Check Point Gaia R81.20\nOS build 631\nOS edition 64-bit"
+        ),
+        "vsx stat -v": f"1 | S {code}-vs-01 | {code}-policy | {CP_INSTALLED_AT} | Trust",
+        "contexts": {
+            "1": {
+                "vsid": 1,
+                "kind": "virtual-system",
+                "interfaces": [
+                    {
+                        "ifname": "eth1",
+                        "address": mac,
+                        "operstate": "UP",
+                        "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+                        "mtu": 1500,
+                        "addr_info": [{"family": "inet", "local": f"{base}.250.10", "prefixlen": 28}],
+                    }
+                ],
+                "links": [
+                    {"ifindex": 2, "ifname": "eth1", "link_type": "ether", "address": mac, "mtu": 1500}
+                ],
+                "routes4": [
+                    {"dst": "default", "gateway": f"{base}.250.1", "dev": "eth1", "protocol": "static"},
+                    {
+                        "dst": f"{base}.250.0/28",
+                        "dev": "eth1",
+                        "protocol": "kernel",
+                        "scope": "link",
+                        "prefsrc": f"{base}.250.10",
+                    },
+                ],
+                "routes6": [],
+                "neighbors": [],
+                "installation": (
+                    "HOST     IF     POLICY     DATE\n"
+                    f"localhost >eth1 {code}-policy {CP_INSTALLED_AT} :  [>eth1] [<eth1]\n"
+                    f"localhost <eth1 {code}-policy {CP_INSTALLED_AT} :  [>eth1] [<eth1]"
+                ),
+            }
+        },
+        "vsx_evidence": {
+            "version": 1,
+            "appliance_uid": f"gw-{host}",
+            "observation_uid": host,
+            "installations": [
+                {
+                    "vsid": 1,
+                    "gateway_object_uid": f"vs-{host}-1",
+                    "authority": f"cp:{CP_MGMT}:{CP_DOMAIN}",
+                    "rulebase_uid": f"cp:{CP_MGMT}:{CP_DOMAIN}:pkg-{code}-access",
+                    "configured_revision": revision,
+                    "installed_revision": revision,
+                    "complete": True,
+                    "policy_name": f"{code}-policy",
+                    "installed_at_raw": CP_INSTALLED_AT,
+                    "evidence_uid": f"cp-install:{host}:1",
+                    "address_family": 4,
+                    "ingress_interface": "*",
+                    "egress_interface": "*",
+                }
+            ],
+        },
+    }
 
 
 def _vyos_zone_pair(v4: str, v6: str) -> dict:

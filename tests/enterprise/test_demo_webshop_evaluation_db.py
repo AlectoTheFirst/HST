@@ -246,7 +246,7 @@ def _web_to_api(port: int = 8080):
     )
 
 
-def test_web_to_api_is_redirected_to_the_check_point_gateway_of_dc1(demo):
+def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(demo):
     from hst.assessment.evaluation import load_network
 
     session, graph = demo
@@ -254,25 +254,19 @@ def test_web_to_api_is_redirected_to_the_check_point_gateway_of_dc1(demo):
     network = load_network(session, request)
     source, gap_refs, gaps, _lower_empty = _forward_walk(network, graph, request)
 
+    (vs1,) = [
+        uid
+        for uid in graph.labels["VrfInstance"]
+        if graph.nodes[uid].props.get("name") == "vs:1"
+        and [node.uid for node in graph.targets(uid, "OWNED_BY")] == ["dev:dc1-cpfw-01"]
+    ]
     gate = next(node for node in source.nodes if node.key.location == f"gate:aci:{CTX1}")
     redirects = [edge for edge in gate.edges if edge.uid.startswith("aci:redirect:")]
-    assert [edge.target.context.vrf for edge in redirects] == ["vrf:dev:dc1-cpfw-01:default"], (
+    assert [edge.target.context.vrf for edge in redirects] == [vs1], (
         sorted(edge.uid for edge in gate.edges),
         sorted(map(str, gaps)),
     )
     assert "ACI_CONTRACT_FILTER_UNKNOWN" not in gap_refs, gap_refs
-
-
-@pytest.mark.parametrize("success", ["forward", "session", "round-trip"])
-def test_web_to_api_is_not_established_at_the_check_point_gateway(demo, success):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
-    request = replace(_web_to_api(), success=success)
-    network = load_network(session, request)
-    verdict, gaps = _verdict(network, graph, request)
-    # the estate holds no installation evidence of the gateway
-    assert verdict == "not-established" and "INSTALLATION_UNKNOWN" in gaps, (verdict, gaps)
 
 
 def test_web_to_api_on_a_port_the_contract_does_not_list_is_proven_denied(demo):
