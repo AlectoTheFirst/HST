@@ -135,8 +135,9 @@ these settings through `app.extraEnv`.
 ### Demo estate
 
 The image holds a synthetic estate in `/usr/share/hst/demo-enterprise`. It needs
-no network hardware. This `compose.override.yaml` turns the demo load on and
-selects the engine `symbolic-v2` of a demo instance:
+no network hardware. This `compose.override.yaml` turns the demo load on, selects the engine
+`symbolic-v2` of a demo instance, and declares the clock of the host. The demo load
+stamps the fetch window of each collected device with that clock:
 
 ```
 services:
@@ -144,6 +145,8 @@ services:
     environment:
       HST_DEMO_FIXTURES: /usr/share/hst/demo-enterprise
       ANALYSIS_ENGINE: symbolic-v2
+      COLLECTOR_CLOCK_QUALITY: trusted
+      COLLECTOR_CLOCK_ASSUMPTION: the host clock is synchronized by NTP
 ```
 
 On the Runs page, an admin then has the card "Demo estate" with the button "Load

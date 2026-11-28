@@ -103,9 +103,12 @@ against the current snapshot.
 ## A demo instance
 
 Set the chart values `demo.fixtures=/usr/share/hst/demo-enterprise` (the app and
-the worker read it as `HST_DEMO_FIXTURES`) and `analysis.profile=enterprise`. A
-demo instance runs the engine `symbolic-v2`, and the chart does not render
-`demo.fixtures` with another engine. The Runs page then shows a Demo
+the worker read it as `HST_DEMO_FIXTURES`), `analysis.profile=enterprise`, and the
+clock declaration `clockQuality=trusted` with its `clockAssumption` in that profile.
+A demo instance runs the engine `symbolic-v2`. The demo load stamps the fetch window
+of each collected device with the clock of the HST host, and the evidence policy of
+`symbolic-v2` accepts a fetch window only from a trusted clock. The chart does not
+render `demo.fixtures` with another engine or with an untrusted clock. The Runs page then shows a Demo
 estate card to an admin, and Load demo estate starts a `demo` run: it creates the
 sites of `sites.yaml` that do not exist, loads the three versions as three runs
 with their map tables, under the cycle lock as a collection run, and imports the

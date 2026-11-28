@@ -412,8 +412,22 @@ def test_a_demo_instance_with_the_engine_legacy_v1_fails_the_render():
     assert "demo.fixtures requires an analysis profile with the engine symbolic-v2" in result.stderr
 
 
-def test_a_demo_instance_with_the_enterprise_profile_renders_the_engine_symbolic_v2():
+TRUSTED_CLOCK = [
+    "--set",
+    "analysis.profiles.enterprise.clockQuality=trusted",
+    "--set",
+    "analysis.profiles.enterprise.clockAssumption=the host clock is synchronized by NTP",
+]
+
+
+def test_a_demo_instance_without_a_trusted_clock_fails_the_render():
     result = _render(*DEMO_FIXTURES, "--set", "analysis.profile=enterprise")
+    assert result.returncode != 0
+    assert "demo.fixtures requires an analysis profile with clockQuality=trusted" in result.stderr
+
+
+def test_a_demo_instance_with_the_enterprise_profile_renders_the_engine_symbolic_v2():
+    result = _render(*DEMO_FIXTURES, "--set", "analysis.profile=enterprise", *TRUSTED_CLOCK)
     assert result.returncode == 0, result.stderr
     app = next(
         doc

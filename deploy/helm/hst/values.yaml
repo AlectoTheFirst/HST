@@ -164,7 +164,9 @@ ingress:
 # from the Runs page as a `demo` run. The load writes 3 runs for the 3 estate versions,
 # the sites and the business applications. With "" the instance offers no demo load. The
 # app and the worker receive the value as HST_DEMO_FIXTURES. A value requires an analysis
-# profile with the engine symbolic-v2 (analysis.profile: enterprise).
+# profile with the engine symbolic-v2 (analysis.profile: enterprise) and with
+# clockQuality trusted and its clockAssumption. The demo load stamps the fetch window of
+# each device with the clock of the HST host.
 demo:
   fixtures: ""
 

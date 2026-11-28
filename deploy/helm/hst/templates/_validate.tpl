@@ -19,6 +19,9 @@ template, so every render runs it.
 {{- if and .Values.demo.fixtures (ne $analysis.engine "symbolic-v2") -}}
 {{- fail "demo.fixtures requires an analysis profile with the engine symbolic-v2. Set analysis.profile=enterprise." -}}
 {{- end -}}
+{{- if and .Values.demo.fixtures (ne (default "unknown" $analysis.clockQuality) "trusted") -}}
+{{- fail "demo.fixtures requires an analysis profile with clockQuality=trusted and its clockAssumption: the demo load stamps the fetch window of each device with the clock of the HST host." -}}
+{{- end -}}
 {{- if and .Values.backup.enabled (not .Values.postgres.enabled) -}}
 {{- fail "backup.enabled=true requires postgres.enabled=true: the recovery-set job must produce and verify its own identity-store dump." -}}
 {{- end -}}

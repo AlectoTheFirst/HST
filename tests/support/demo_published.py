@@ -28,7 +28,8 @@ def _cleanup(s: Any) -> None:
 @contextmanager
 def published_demo(uri: str, data_dir: Path, *, timeout_s: float = 60) -> Iterator[tuple[Settings, dict]]:
     """Publish `estate-v3.yaml` as a new run with `fixture_runs.publish` and yield the
-    settings of the symbolic engine and the snapshot reference of the run."""
+    settings of the symbolic engine and the snapshot reference of the run. The settings
+    hold the trusted clock declaration that the chart requires of a demo instance."""
     from neo4j import GraphDatabase
 
     from hst.app import fixture_runs
@@ -49,6 +50,8 @@ def published_demo(uri: str, data_dir: Path, *, timeout_s: float = 60) -> Iterat
         hst_data_dir=data_dir,
         analysis_engine="symbolic-v2",
         analysis_timeout_s=timeout_s,
+        collector_clock_quality="trusted",
+        collector_clock_assumption="the demo load stamps each fetch window with the clock of the test host",
     )
     driver = GraphDatabase.driver(uri, auth=(settings.neo4j_user, settings.neo4j_password))
     try:
