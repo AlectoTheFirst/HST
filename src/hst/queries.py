@@ -194,11 +194,13 @@ MATCH (s:Obj)-[r:HAS_MTU]->(o:MtuObservation)
 WHERE s.collection_ts=$snap AND r.collection_ts=$snap AND o.collection_ts=$snap
 AND NOT s:Retired AND NOT o:Retired AND s._retired_at IS NULL
 AND r._retired_at IS NULL AND o._retired_at IS NULL AND o.subject_uid=s.uid
-RETURN s.uid AS subject_uid, o.uid AS evidence_uid, o.raw_value_json AS raw_value,
-       o.raw_basis AS raw_basis, o.metric AS metric, o.normalized_value AS normalized_value,
-       o.assertion_kind AS assertion_kind, o.resolution_state AS resolution_state,
-       o.source AS source, o.profile_id AS profile_id
-ORDER BY subject_uid, evidence_uid LIMIT 100
+RETURN s.uid AS subject_uid, o.metric AS metric, o.enforcement_key AS enforcement_key,
+       o.direction AS direction, o.assertion_kind AS assertion_kind,
+       o.raw_value_json AS raw_value, o.raw_basis AS raw_basis,
+       o.normalized_value AS normalized_value, o.resolution_state AS resolution_state,
+       o.gaps AS gaps, o.source AS source, o.source_field AS source_field,
+       o.profile_id AS profile_id, o.uid AS evidence_uid
+ORDER BY subject_uid, metric, enforcement_key, assertion_kind, evidence_uid LIMIT 1000
 """,
     },
     # --- inventory
