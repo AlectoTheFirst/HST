@@ -2,9 +2,9 @@
 
 fixtures/demo-enterprise/estate-v3.yaml as the analysis child loads it, without
 a database. The Vienna FortiGate binds the zone pair a flow enters and leaves
-by and never its NAT rulebase; the dc1 Check Point gateway binds its access
-layer; neither carries installation evidence, which no collector writes for
-them, so both remain INSTALLATION_UNKNOWN. The ACI PBR rule reads its campus
+by and never its NAT rulebase, and it carries no installation evidence, so it
+remains INSTALLATION_UNKNOWN. Virtual system 1 of the dc1 VSX gateway binds its
+access layer with the installation that its VSX evidence proves. The ACI PBR rule reads its campus
 and server objects, and the ACI contract filters read their destination ports.
 """
 
@@ -24,7 +24,6 @@ from hst.policy.ir import AllOf, AnyOf, Atom, ExecutionContext, Predicate, Unkno
 DEMO = Path(__file__).parents[2] / "fixtures" / "demo-enterprise" / "estate-v3.yaml"
 FGT = "dev:vie01-fgt-01"
 FGT_POLICY = "fgt:FGT100F7084444526:root:policy"
-CPFW = "dev:dc1-cpfw-01"
 LEAF = "dev:dc1-leaf-05"
 CTX1 = "vrf:aci:fab-dc1:tn-PROD:CTX1"
 
@@ -54,13 +53,23 @@ def test_the_vienna_fortigate_binds_the_zone_pair_of_the_flow_and_never_its_nat_
     assert _egress_scoped(graph, context, corp, 4) is True
 
 
-def test_the_dc1_check_point_gateway_binds_its_layer_without_installation_evidence(graph):
-    context = ExecutionContext("demo", "graph", "graph", CPFW, "vrf:dev:dc1-cpfw-01:default", 4)
+def test_virtual_system_1_of_the_dc1_vsx_gateway_binds_its_layer_with_a_proven_installation(graph):
+    (instance,) = [
+        uid
+        for uid in graph.labels["FirewallInstance"]
+        if graph.nodes[uid].props["gateway_object_uid"] == "vs-dc1-cpfw-01-1"
+    ]
+    (vrf,) = [node.uid for node in graph.sources(instance, "IN_CONTEXT") if "VrfInstance" in node.labels]
+    (eth1,) = [
+        node.uid
+        for node in graph.sources(instance, "IN_CONTEXT")
+        if "Interface" in node.labels and node.props["name"] == "eth1"
+    ]
+    context = ExecutionContext("demo", "cp:cpmgmt-01:smc", "smc", instance, vrf, 4)
 
-    assert _bindings(graph, context, f"{CPFW}/if/eth1", None, 4) == (
-        ("cp:cpmgmt-01:smc:pkg-dc1-access",),
-        Unknown("INSTALLATION_UNKNOWN", CPFW),
-    )
+    rulebases, installation = _bindings(graph, context, eth1, None, 4)
+    assert rulebases == ("cp:cpmgmt-01:smc:pkg-dc1-access",)
+    assert _unknowns(installation) == [], installation
 
 
 def test_the_aci_pbr_rule_reads_its_campus_and_server_objects(graph):

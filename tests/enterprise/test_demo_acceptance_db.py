@@ -28,10 +28,10 @@ pytestmark = [pytest.mark.db, pytest.mark.skipif(not URI, reason="NEO4J_TEST_URI
 # The answer of each connection and 1 gap code of the answer. The gap is None for a decided answer.
 EXPECTED: dict[str, tuple[str, str | None]] = {
     "webshop-production/clients-to-vip": ("not-established", "SOURCE_ATTACHMENT_UNKNOWN"),
-    "webshop-production/web-to-api": ("not-established", "INSTALLATION_UNKNOWN"),
+    "webshop-production/web-to-api": ("not-established", "MODEL_SCOPE_INCOMPLETE"),
     "webshop-production/api-to-db": ("holds", None),
     "payments-production/clients-to-vip": ("not-established", "SOURCE_ATTACHMENT_UNKNOWN"),
-    "payments-production/web-to-api": ("not-established", "INSTALLATION_UNKNOWN"),
+    "payments-production/web-to-api": ("not-established", "MODEL_SCOPE_INCOMPLETE"),
     "payments-production/api-to-db": ("holds", None),
     "claims-portal-production/agents-to-vip": ("not-established", "SOURCE_ATTACHMENT_UNKNOWN"),
     "claims-portal-production/web-to-app": ("holds", None),
