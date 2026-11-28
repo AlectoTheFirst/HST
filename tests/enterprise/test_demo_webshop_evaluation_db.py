@@ -246,7 +246,6 @@ def _web_to_api(port: int = 8080):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="virtual system 1 of dc1-cpfw-01 has no route")
 def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(demo):
     from hst.assessment.evaluation import load_network
 
@@ -261,6 +260,24 @@ def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(
         if graph.nodes[uid].props.get("name") == "vs:1"
         and [node.uid for node in graph.targets(uid, "OWNED_BY")] == ["dev:dc1-cpfw-01"]
     ]
+    from hst.analysis_model.network import _aci_redirect_owners, _Interfaces
+
+    owners = {
+        address: (owner.uid, owner.context_uid)
+        for address, owner in _aci_redirect_owners(graph, _Interfaces(network)).items()
+    }
+    routed = vs1 in {str(context["uid"]) for context in network.routing.contexts}
+    rows = [
+        dict(row)
+        for row in (*network.routing.connected, *network.routing.static)
+        if vs1 in {str(value) for value in row.values()}
+    ]
+    if not routed or not owners:
+        pytest.fail(
+            f"owners={owners!r}\nrouted={routed}\nrows={rows!r}\n"
+            f"incomplete={network.incomplete(vs1)!r}\nunobserved={network.unobserved(vs1)!r}\n"
+            f"gaps={sorted(map(str, gaps))!r}"
+        )
     gate = next(node for node in source.nodes if node.key.location == f"gate:aci:{CTX1}")
     redirects = [edge for edge in gate.edges if edge.uid.startswith("aci:redirect:")]
     assert [edge.target.context.vrf for edge in redirects] == [vs1], (
