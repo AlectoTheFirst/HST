@@ -27,19 +27,19 @@ pytestmark = [pytest.mark.db, pytest.mark.skipif(not URI, reason="NEO4J_TEST_URI
 
 # The answer of each connection and 1 gap code of the answer. The gap is None for a decided answer.
 EXPECTED: dict[str, tuple[str, str | None]] = {
-    "webshop-production/clients-to-vip": ("not-established", None),
+    "webshop-production/clients-to-vip": ("not-established", "SOURCE_ATTACHMENT_UNKNOWN"),
     "webshop-production/web-to-api": ("not-established", "INSTALLATION_UNKNOWN"),
     "webshop-production/api-to-db": ("holds", None),
-    "payments-production/clients-to-vip": ("not-established", None),
+    "payments-production/clients-to-vip": ("not-established", "SOURCE_ATTACHMENT_UNKNOWN"),
     "payments-production/web-to-api": ("not-established", "INSTALLATION_UNKNOWN"),
     "payments-production/api-to-db": ("holds", None),
-    "claims-portal-production/agents-to-vip": ("not-established", None),
+    "claims-portal-production/agents-to-vip": ("not-established", "SOURCE_ATTACHMENT_UNKNOWN"),
     "claims-portal-production/web-to-app": ("holds", None),
-    "claims-portal-production/app-to-db": ("not-established", None),
-    "intranet-production/employees-to-vip": ("not-established", None),
+    "claims-portal-production/app-to-db": ("not-established", "MODEL_SCOPE_INCOMPLETE"),
+    "intranet-production/employees-to-vip": ("not-established", "SOURCE_ATTACHMENT_UNKNOWN"),
     "intranet-production/web-to-db": ("holds", None),
-    "intranet-production/web-to-search": ("not-established", None),
-    "data-warehouse-production/ingest-to-etl": ("not-established", None),
+    "intranet-production/web-to-search": ("not-established", "MODEL_SCOPE_INCOMPLETE"),
+    "data-warehouse-production/ingest-to-etl": ("not-established", "MODEL_SCOPE_INCOMPLETE"),
     "data-warehouse-production/etl-to-db": ("holds", None),
     "data-warehouse-production/reporting-to-db": ("does-not-hold", None),
 }
