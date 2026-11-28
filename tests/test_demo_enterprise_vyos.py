@@ -13,7 +13,6 @@ from tests.support.demo_trace_graph import TraceGraph, inline_query
 
 from hst import path
 from hst.collectors.unifi import normalize_unifi
-from hst.collectors.vyos import normalize_vyos
 from hst.core.fixtures import load_fixture
 from hst.core.model import Batch
 
@@ -116,9 +115,8 @@ def _decided(leg: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("version", VERSIONS)
 def test_the_router_is_the_vyos_collectors_own_batch(version):
-    batch = normalize_vyos(
-        _generator().vyos_payload(), l3dom="osl01", l2fabric="osl01", scope=f"vyos:{DEV[4:]}"
-    )
+    generator = _generator()
+    batch = generator.vyos_collector().normalize(generator.vyos_payload())
     estate = _estate(version)
     nodes = {(n.label, n.uid): n.props for n in estate.nodes}
     rels = {(r.rel_type, r.start_uid, r.end_uid, tuple(sorted(r.key.items()))): r for r in estate.rels}

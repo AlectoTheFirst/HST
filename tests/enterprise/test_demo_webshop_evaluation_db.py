@@ -203,7 +203,6 @@ def _web_to_api(port: int = 8080):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="virtual system 1 of dc1-cpfw-01 has no route to the API subnet")
 def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(demo):
     graph = demo.graph
     request = replace(_web_to_api(), success="forward")
@@ -225,7 +224,6 @@ def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(
     assert "ACI_CONTRACT_FILTER_UNKNOWN" not in gap_refs, gap_refs
 
 
-@pytest.mark.xfail(strict=True, reason="virtual system 1 of dc1-cpfw-01 has no route to the API subnet")
 def test_web_to_api_on_a_port_the_contract_does_not_list_is_proven_denied(demo):
     graph = demo.graph
     request = replace(_web_to_api(22), success="forward", header_constraints=FIRST_FRAGMENTS)

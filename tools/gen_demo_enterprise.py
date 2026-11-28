@@ -2716,25 +2716,16 @@ class Estate:
         # this tree's collector, whatever else the interpreter has on its path
         if str(SRC) not in sys.path:
             sys.path.insert(0, str(SRC))
-        from hst.collectors.vyos import VyosCollector, VyosConfig
         from hst.core import uid as uidmod
-        from hst.core.config import Settings
 
         g = self.g
         code, host = VYOS_SITE["code"], VYOS_HOST
         g.sec(f"{code} VyOS router (collector normalization)")
-        config = VyosConfig(
-            host=host,
-            auth={"method": "password", "username": "hst-reader", "password": "demo"},
-            routing_scope=code,
-            l2fabric=code,
-            source_name=f"vyos-{host}",
-        )
-        collector = VyosCollector(config, Settings(_env_file=None))
+        collector = vyos_collector()
         raw = vyos_payload()
         batch = collector.normalize(raw)
         self.copy_batch(batch, host)
-        self.collect(collector, raw, batch, f"vyos-{host}", host)
+        self.collect(collector, raw, batch, collector.config.source_name, host)
 
         g.sec(f"{code} site and endpoints")
         dev = f"dev:{host}"
@@ -3384,6 +3375,23 @@ def vyos_config() -> dict:
             }
         },
     }
+
+
+def vyos_collector():
+    """The VyOS collector of the Oslo router, as a source of the collection configures it."""
+    if str(SRC) not in sys.path:
+        sys.path.insert(0, str(SRC))
+    from hst.collectors.vyos import VyosCollector, VyosConfig
+    from hst.core.config import Settings
+
+    config = VyosConfig(
+        host=VYOS_HOST,
+        auth={"method": "password", "username": "hst-reader", "password": "demo"},
+        routing_scope=VYOS_SITE["code"],
+        l2fabric=VYOS_SITE["code"],
+        source_name=f"vyos-{VYOS_HOST}",
+    )
+    return VyosCollector(config, Settings(_env_file=None))
 
 
 def vyos_payload() -> dict:
