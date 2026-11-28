@@ -3,7 +3,8 @@
 
     python3 tools/gen_demo_enterprise.py
 
-Writes fixtures/demo-enterprise/estate-v{1,2,3}.yaml and fixtures/demo-enterprise/apps/*.yaml.
+Writes fixtures/demo-enterprise/estate-v{1,2,3}.yaml, their collection files
+estate-v{1,2,3}.collection.yaml and fixtures/demo-enterprise/apps/*.yaml.
 Run it with the project's environment: the Oslo office's router is normalized by this tree's
 VyOS collector (src/hst/collectors/vyos.py), which the script imports from src/.
 
@@ -481,6 +482,8 @@ class Estate:
         self.border_lo: dict[str, str] = {}  # dc -> border-01 lo0 ip uid
         self.cp_gateway: dict[str, str] = {}
         self.deferred: list[tuple[str, object]] = []
+        # the devices of the collection file (`hst.app.fixture_collection`)
+        self.collected: list[dict] = []
         self.leaf_if: dict[str, list[str]] = {}
         self.esx_hosts: dict[str, list[str]] = {}
         self.app_component: dict[tuple[str, str], str] = {}
@@ -2618,6 +2621,42 @@ class Estate:
             rel.rel_type, rel.start_uid, rel.end_uid, props=dict(rel.props) or None, key=dict(rel.key) or None
         )
 
+    def collect(self, collector, raw: dict, batch, source: str, host: str) -> None:
+        """Add the device of one collector payload to the collection file: the section outcomes
+        of `batch` and each side-store table with the rows and statements that the collector
+        returns, as `collectors.base._write_side_tables` reads them."""
+        from hst.collectors.base import unread_table_feeds
+
+        produced = collector.side_tables(raw)
+        stated = collector.table_outcomes(raw)
+        unread = unread_table_feeds(collector, raw, batch.sections)
+        tables: dict[str, dict] = {}
+        for name in sorted({*collector.SIDE_TABLES, *produced, *stated}):
+            entry: dict = {}
+            rows = [dict(row) for row in produced.get(name) or ()]
+            if rows:
+                entry["rows"] = rows
+            if name in stated:
+                entry["stated"] = stated[name].model_dump(mode="json", exclude_none=True)
+            if unread.get(name):
+                entry["unread"] = unread[name]
+            tables[name] = entry
+        sections = {
+            name: out.model_dump(mode="json", exclude_none=True) for name, out in batch.sections.items()
+        }
+        declared = getattr(collector, "SECTIONS", None)
+        self.collected.append(
+            {
+                "source": source,
+                "host": host,
+                "device_uids": sorted(rec.uid for rec in batch.nodes if rec.label == "Device"),
+                "parser_version": getattr(collector, "PARSER_VERSION", None),
+                "sections": sections,
+                "expected_sections": sorted(declared) if declared else sorted(sections),
+                "tables": tables,
+            }
+        )
+
     # ------------------------------------------------- Check Point VSX gateway ---
     def checkpoint_vsx(self, code: str, base: str, mac: str) -> str:
         """The Gaia side of the data center's VSX gateway `{code}-cpfw-01` with virtual system 1.
@@ -2630,7 +2669,8 @@ class Estate:
         `checkpoint_policy`. Returns the uid of the port eth1 of the gateway."""
         if str(SRC) not in sys.path:
             sys.path.insert(0, str(SRC))
-        from hst.collectors.checkpoint_gateway import CpGatewayConfig, normalize_checkpoint_gateway
+        from hst.collectors.checkpoint_gateway import CpGatewayCollector, CpGatewayConfig
+        from hst.core.config import Settings
 
         host = f"{code}-cpfw-01"
         self.g.sec(f"{code} Check Point VSX gateway (collector normalization)")
@@ -2645,10 +2685,16 @@ class Estate:
             vsid_gateway_object_uids={1: f"vs-{host}-1"},
             expert_shell_account="hst-reader",
             cluster_mode="standalone",
+            capture_bgp=False,
+            source_name=f"gaia-{host}",
+            l2fabric=code,
         )
-        batch = normalize_checkpoint_gateway(cp_gateway_payload(code, base, mac), config, l2fabric=code)
+        collector = CpGatewayCollector(config, Settings(_env_file=None))
+        raw = cp_gateway_payload(code, base, mac)
+        batch = collector.normalize(raw)
         device = f"dev:{host}"
         self.copy_batch(batch, host, frozenset({device}))
+        self.collect(collector, raw, batch, f"gaia-{host}", config.host)
         (port,) = [rec.uid for rec in batch.nodes if rec.label == "Port" and rec.props.get("name") == "eth1"]
         return port
 
@@ -2670,14 +2716,25 @@ class Estate:
         # this tree's collector, whatever else the interpreter has on its path
         if str(SRC) not in sys.path:
             sys.path.insert(0, str(SRC))
-        from hst.collectors.vyos import normalize_vyos
+        from hst.collectors.vyos import VyosCollector, VyosConfig
         from hst.core import uid as uidmod
+        from hst.core.config import Settings
 
         g = self.g
         code, host = VYOS_SITE["code"], VYOS_HOST
         g.sec(f"{code} VyOS router (collector normalization)")
-        batch = normalize_vyos(vyos_payload(), l3dom=code, l2fabric=code, scope=f"vyos:{host}")
+        config = VyosConfig(
+            host=host,
+            auth={"method": "password", "username": "hst-reader", "password": "demo"},
+            routing_scope=code,
+            l2fabric=code,
+            source_name=f"vyos-{host}",
+        )
+        collector = VyosCollector(config, Settings(_env_file=None))
+        raw = vyos_payload()
+        batch = collector.normalize(raw)
         self.copy_batch(batch, host)
+        self.collect(collector, raw, batch, f"vyos-{host}", host)
 
         g.sec(f"{code} site and endpoints")
         dev = f"dev:{host}"
@@ -2869,11 +2926,26 @@ CP_DOMAIN = "smc"
 # collector reads it, and the install time that `fw stat -s` reports for it.
 CP_REVISION = (1795845600, "netops")
 CP_INSTALLED_AT = "28Nov2026 06:00:00"
+# The commands that the gateway collector runs in a virtual system with no BGP capture.
+CP_GATEWAY_COMMANDS = (
+    "interfaces",
+    "routes4",
+    "routes6",
+    "installation",
+    "links",
+    "neighbors4",
+    "neighbors6",
+    "cluster",
+    "proxy_arp",
+    "fw_interfaces",
+    "bridge_groups",
+    "bridge_members",
+)
 
 
 def cp_gateway_payload(code: str, base: str, mac: str) -> dict:
     """The Gaia capture of `{code}-cpfw-01`: the clish and `vsx stat -v` outputs, the
-    `ip -j` outputs of virtual system 1 and the `fw stat -s` output, and the VSX evidence
+    outputs of the commands of virtual system 1 with their outcomes, and the VSX evidence
     of the installation of `{code}-policy` on virtual system 1."""
     host = f"{code}-cpfw-01"
     revision = f"{CP_REVISION[0]}|{CP_REVISION[1]}"
@@ -2911,7 +2983,13 @@ def cp_gateway_payload(code: str, base: str, mac: str) -> dict:
                     },
                 ],
                 "routes6": [],
-                "neighbors": [],
+                "neighbors4": [],
+                "neighbors6": [],
+                "cluster": "",
+                "proxy_arp": "",
+                "fw_interfaces": "",
+                "bridge_groups": "",
+                "bridge_members": "",
                 "installation": (
                     "HOST     IF     POLICY     DATE\n"
                     f"localhost >eth1 {code}-policy {CP_INSTALLED_AT} :  [>eth1] [<eth1]\n"
@@ -2919,6 +2997,7 @@ def cp_gateway_payload(code: str, base: str, mac: str) -> dict:
                 ),
             }
         },
+        "_strata_outcomes": {f"vs:1:{key}": {"status": "ok"} for key in CP_GATEWAY_COMMANDS},
         "vsx_evidence": {
             "version": 1,
             "appliance_uid": f"gw-{host}",
@@ -3619,6 +3698,19 @@ def main() -> None:
         print(
             f"{path.name}: {len(g.nodes)} nodes, {len(g.rels)} rels, {len(labels)} labels, "
             f"cp rules {est.cp_rules}"
+        )
+        import yaml
+
+        collection = OUT / f"estate-v{v}.collection.yaml"
+        document = {
+            "schema_version": 1,
+            "devices": sorted(est.collected, key=lambda d: (d["source"], d["host"])),
+        }
+        collection.write_text(
+            "# The side-store tables and the device entries of the collected devices of "
+            f"estate-v{v}.yaml\n# (hst.app.fixture_collection). Generated by tools/gen_demo_enterprise.py; "
+            "do not edit by hand.\n" + yaml.safe_dump(document, sort_keys=True, width=110),
+            encoding="utf-8",
         )
         estates[v] = est
     write_apps(estates[1])

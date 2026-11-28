@@ -15,9 +15,10 @@ and the firewalls.
 
 | File | Content |
 | --- | --- |
-| `estate-v1.yaml` | The estate in mid 2026. 2,992 nodes, 6,443 relationships. |
-| `estate-v2.yaml` | v1 plus the Lisbon office (lis01), the Claims Portal API tier and its firewall rules. 3,281 nodes. |
-| `estate-v3.yaml` | v2 minus the Milan office (mil01) and the retired Intranet port-80 VIP, plus Azure West Europe. 3,091 nodes. |
+| `estate-v1.yaml` | The estate in mid 2026. 2,987 nodes, 6,417 relationships. |
+| `estate-v2.yaml` | v1 plus the Lisbon office (lis01), the Claims Portal API tier and its firewall rules. 3,280 nodes. |
+| `estate-v3.yaml` | v2 minus the Milan office (mil01) and the retired Intranet port-80 VIP, plus Azure West Europe. 3,090 nodes. |
+| `estate-v*.collection.yaml` | The side-store tables and the section outcomes of the collected devices of each version, as their collectors return them. The load writes them as the side-store files and the manifest device entries of the run (`hst.app.fixture_collection`). |
 | `apps/*.yaml` | Five business applications: Webshop, Payments, Claims Portal, Intranet, Data Warehouse. |
 
 ## Shape

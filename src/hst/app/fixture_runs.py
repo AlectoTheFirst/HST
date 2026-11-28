@@ -51,6 +51,9 @@ def publish(
     archive of the previous snapshot is verified and its graph is copied into the unpublished
     target first. The fixture adds to that copy. `new_run` starts from empty.
 
+    The collection file of the fixture (`fixture_collection.read`) adds the side-store tables and
+    the device entries of its devices to the run. Each device source is a fresh source of the run.
+
     The rule reasoner runs over the run this load builds. The HST map tables of the run are written
     with the projection a collection run uses. The parent of the projection is the run published
     before this load, also with `new_run`. A projection failure leaves the run without map tables
@@ -60,12 +63,13 @@ def publish(
     move when a later acquisition has moved it (`cycle.set_pointer`). `loader` is
     `core.loader.load`.
     """
-    from hst.app import crypto, runs_exec
+    from hst.app import crypto, fixture_collection, runs_exec
     from hst.core import cycle as cyclemod
     from hst.core import finalize, grapharchive
     from hst.core import manifest as snapshot_manifest
 
     run_id = f"fixture-{path.stem}-{int(time.time())}"
+    collection = fixture_collection.read(path)
     previous = cyclemod.current_ts(s)
     cts = cyclemod.new_collection_ts()
     if previous is not None and cts <= previous:
@@ -89,8 +93,12 @@ def publish(
             cyclemod.carry_forward(s, previous, cts, [entry.name for entry in prior_record.sources])
 
         loaded = loader(s, batch, run_id=run_id, collection_ts=cts)
-        # The fixture writes no side-store file. The derivations read the files
-        # of the carried devices from the manifest of the previous run.
+        collected_files, collected_devices = (
+            fixture_collection.write(settings, collection, cts) if collection is not None else ([], [])
+        )
+        fresh = {device.source for device in collected_devices}
+        # The derivations read the files of this collection and the files of the
+        # carried devices from the manifest of the previous run.
         derived = finalize.finalize_derivations(
             s,
             settings,
@@ -103,7 +111,8 @@ def publish(
                     f
                     for f in (prior_record.files if prior_record is not None else [])
                     if f.kind != "sidestore" or (settings.hst_data_dir / f.path).is_file()
-                ],
+                ]
+                + collected_files,
             ),
         )
         counts = cyclemod.cycle_counts(s, cts)
@@ -120,7 +129,7 @@ def publish(
             *[
                 entry.model_copy(update={"status": "carried"})
                 for entry in prior_sources
-                if entry.name != batch.source
+                if entry.name != batch.source and entry.name not in fresh
             ],
             snapshot_manifest.SourceEntry(
                 name=batch.source,
@@ -130,6 +139,17 @@ def publish(
                     batch.source, "fixture", True, {"path": path.name}
                 ),
             ),
+            *[
+                snapshot_manifest.SourceEntry(
+                    name=name,
+                    type="fixture",
+                    status="fresh",
+                    config_sha256=snapshot_manifest.source_config_digest(
+                        name, "fixture", True, {"path": fixture_collection.path_of(path).name}
+                    ),
+                )
+                for name in sorted(fresh)
+            ],
         ]
         projection = runs_exec._hst_projection(s, settings, cts, previous, "full")
         delta = snapshot_manifest.graph_delta(
@@ -145,12 +165,20 @@ def publish(
             parent=previous if prior_record is not None else None,
             sources=sources,
             devices=[
-                device.model_copy(update={"outcome": "carried", "carried": True})
-                for device in (prior_record.devices if prior_record is not None else [])
+                *[
+                    device.model_copy(update={"outcome": "carried", "carried": True})
+                    for device in (prior_record.devices if prior_record is not None else [])
+                    if device.source not in fresh
+                ],
+                *collected_devices,
             ],
             files=[
-                entry.model_copy(update={"carried": True})
-                for entry in (prior_record.files if prior_record is not None else [])
+                *[
+                    entry.model_copy(update={"carried": True})
+                    for entry in (prior_record.files if prior_record is not None else [])
+                    if entry.source not in fresh
+                ],
+                *collected_files,
             ],
             delta=delta,
             checkpoint_of=lambda: snapshot_manifest.checkpoint(s, cts),

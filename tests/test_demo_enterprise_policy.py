@@ -88,8 +88,11 @@ def test_the_committed_files_are_the_generator_output(tmp_path, monkeypatch, cap
 
     written = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*.yaml"))
     assert [str(path) for path in written if path.parent == Path()] == [
+        "estate-v1.collection.yaml",
         "estate-v1.yaml",
+        "estate-v2.collection.yaml",
         "estate-v2.yaml",
+        "estate-v3.collection.yaml",
         "estate-v3.yaml",
     ]
     for path in written:
