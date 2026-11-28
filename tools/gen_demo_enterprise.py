@@ -2251,8 +2251,12 @@ class Estate:
         install_on = [vs_api]
         # a rule installed on every target of the package names the Policy Targets object
         policy_targets = g.node(
-            "CpPolicyObject",
+            "NetObject",
             f"{mg}:policy-targets",
+            name="Policy Targets",
+            kind="Global",
+            opaque=True,
+            opaque_reason="checkpoint object type 'Global' is not modeled as an address set",
             checkpoint_envelope=envelope(
                 {"uid": "policy-targets", "name": "Policy Targets", "type": "Global", "domain": dom}
             ),
