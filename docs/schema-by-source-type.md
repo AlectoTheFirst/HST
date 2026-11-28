@@ -221,6 +221,9 @@
 | Relationship | Properties |
 |---|---|
 | `(ExtEpg)-[:PART_OF]->(L3Out)` |  |
+| `(ExtEpg)-[:MATCHES]->(Prefix)` |  |
+| `(ExtEpg)-[:PROVIDES]->(Contract)` |  |
+| `(ExtEpg)-[:CONSUMES]->(Contract)` |  |
 
 ### L3Out of `apic`
 
@@ -231,6 +234,7 @@
 | Relationship | Properties |
 |---|---|
 | `(L3Out)-[:PART_OF]->(Tenant)` |  |
+| `(L3Out)-[:IN_VRF]->(VrfInstance)` |  |
 
 ### Contract of `apic`
 
@@ -241,6 +245,7 @@
 | Relationship | Properties |
 |---|---|
 | `(Contract)-[:HAS]->(ContractSubject)` |  |
+| `(Contract)-[:REDIRECTS_VIA]->(PbrPolicy)` | `graph`, `node`, `connector` |
 
 ### ContractSubject of `apic`
 
@@ -283,6 +288,16 @@
 | Property | Content |
 |---|---|
 | `name` | `name` of the `vnsAbsGraph` object |
+
+| Relationship | Properties |
+|---|---|
+| `(ServiceGraphTemplate)-[:HAS_NODE]->(ServiceNode)` |  |
+
+### ServiceNode of `apic`
+
+| Property | Content |
+|---|---|
+| `name` | `name` of the `vnsAbsNode` object |
 
 ### ServiceGraphInstance of `apic`
 

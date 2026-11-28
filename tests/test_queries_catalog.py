@@ -530,9 +530,9 @@ def test_the_zscaler_group_holds_the_thirteen_merged_entries():
     by_key = {q["key"]: q for q in catalog()}
     optional = {k: [p["name"] for p in by_key[k].get("params", []) if p.get("optional")] for k in keys}
     assert optional["zpa-app-group"] == ["app_group"]
-    assert optional["zpa-connectors"] == ["connector_group"]
+    assert optional["zpa-connectors"] == []
     assert optional["zia-forwarding-rules"] == ["forwarding_rule"]
-    assert optional["zia-location-egress"] == ["location_group"]
+    assert optional["zia-location-egress"] == []
     assert "ZpaServiceEdge" in by_key["zpa-connectors"]["cypher"]
     assert "ZpaClientForwardingRule" in by_key["zpa-policy-rules"]["cypher"]
     assert "AS gaps" in by_key["zia-location-egress"]["cypher"]

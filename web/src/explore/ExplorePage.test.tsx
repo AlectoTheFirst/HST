@@ -226,3 +226,74 @@ describe("ExplorePage result state follows the selection", () => {
     expect(screen.queryByText("graph unavailable")).not.toBeInTheDocument();
   });
 });
+
+describe("ExplorePage comparison", () => {
+  const SNAP_CATALOG: QueryCatalog = {
+    queries: [
+      { key: "devices", group: "inventory", title: "Devices", cypher: "MATCH (d:Device {collection_ts: $snap}) RETURN d" },
+      { key: "freshness", group: "hygiene", title: "Freshness", cypher: "MATCH (r:CollectionRun) RETURN r" },
+    ],
+  };
+  const snapshot = (ts: number) => ({
+    id: String(ts), ts_ms: ts, created: "", nodes: 1, rels: 1, sources_fresh: [], sources_carried: [],
+    sources_failed: [], degraded: false, kind: "full" as const, parent: null,
+  });
+
+  it("compares the rows of the query with an older snapshot", async () => {
+    let asked: unknown = null;
+    mockApi({
+      "GET /api/me": () => ({ status: 200, body: ME_VIEWER }),
+      "GET /api/queries": () => ({ status: 200, body: SNAP_CATALOG }),
+      "GET /api/snapshots": () => ({
+        status: 200,
+        body: { snapshots: [snapshot(2000), snapshot(1000)], current: 2000, truncated: false },
+      }),
+      "POST /api/queries/devices": () => ({
+        status: 200,
+        body: { columns: ["hostname"], data: [{ row: ["core1"] }], truncated: false },
+      }),
+      "POST /api/queries/devices/compare": (req) => {
+        asked = req.body;
+        return {
+          status: 200,
+          body: {
+            columns: ["hostname"],
+            key: ["hostname"],
+            rows: [{ row: ["core1"], state: "same" }, { row: ["core2"], state: "removed" }],
+            counts: { added: 0, removed: 1, changed: 0, same: 1 },
+            partial: false,
+            snapshot: 1000,
+            against: 2000,
+          },
+        };
+      },
+    });
+    const user = userEvent.setup();
+    renderExplore("devices");
+
+    await user.click(await screen.findByRole("button", { name: "Run" }));
+    const picker = await screen.findByLabelText("Compare with");
+    expect([...(picker as HTMLSelectElement).options].map((o) => o.value)).toEqual(["", "1000"]);
+    await user.selectOptions(picker, "1000");
+    expect(await screen.findByText("core2")).toBeInTheDocument();
+    expect(asked).toEqual({ params: {}, snapshot: "1000" });
+    expect(screen.getByText("removed")).toBeInTheDocument();
+  });
+
+  it("offers no comparison for a query that reads no snapshot", async () => {
+    mockApi({
+      "GET /api/me": () => ({ status: 200, body: ME_VIEWER }),
+      "GET /api/queries": () => ({ status: 200, body: SNAP_CATALOG }),
+      "POST /api/queries/freshness": () => ({
+        status: 200,
+        body: { columns: ["source"], data: [{ row: ["vyos"] }], truncated: false },
+      }),
+    });
+    const user = userEvent.setup();
+    renderExplore("freshness");
+
+    await user.click(await screen.findByRole("button", { name: "Run" }));
+    expect(await screen.findByText("vyos")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Compare with")).not.toBeInTheDocument();
+  });
+});

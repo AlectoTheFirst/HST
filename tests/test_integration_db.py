@@ -2013,10 +2013,7 @@ def test_equinix_reads_return_one_row_per_circuit_across_two_runs(session):
         assert {row["device"]: row["interfaces"] for row in edge}["XX-EDGE-FW-01"] == 3
 
         catalog = session.run(cypher["equinix-circuits"], metro="XX", snap=second).data()
-        assert Counter(row["circuit"] for row in catalog) == {
-            CONNECTION_EDGE["name"]: 1,
-            LINK_PAIR["groupName"]: 1,
-        }
+        assert Counter(row["circuit"] for row in catalog) == {CONNECTION_EDGE["name"]: 1}
 
         assert cabled(first) == {"circuit": True, "DEVICE_LINK": True}
         assert cabled(second) == {"circuit": False, "DEVICE_LINK": True}
@@ -3161,7 +3158,7 @@ def test_zia_far_end_roles_and_private_service_edges(session):
             and row["far_name"] == "Zurich"
             and row["far_vip"] == "104.129.194.38"
         )
-        locations = session.run(cypher["zia-location-egress"], snap=cts, location_group="").data()
+        locations = session.run(cypher["zia-location-egress"], snap=cts).data()
         hq = [r for r in locations if r["location"] == LOCATION_HQ["name"]]
         assert hq and hq[0]["service_edges"] == ["Amsterdam PSE"] and hq[0]["egress_dcs"] == ["Zurich"]
         assert "fewer than 2 data centers" in hq[0]["gaps"] and hq[0]["primary_dcs"] == ["Zurich"]
@@ -3321,9 +3318,7 @@ def test_the_fixture_zscaler_rows_answer_like_collected_data(session):
     load(session, load_fixture(ENTERPRISE_FIXTURE), ts_ms=cts, run_id="it-run-zs-fixture", collection_ts=cts)
     reasoner.run(session, ts_ms=cts + 200, collection_ts=cts)
     cyclemod.set_pointer(session, cts)
-    connectors = {
-        r["connector"]: r for r in session.run(cypher["zpa-connectors"], snap=cts, connector_group="").data()
-    }
+    connectors = {r["connector"]: r for r in session.run(cypher["zpa-connectors"], snap=cts).data()}
     assert connectors["dc1-conn-01"]["state"] == "active"
     at_risk = session.run(cypher["zpa-segments-at-risk"], snap=cts, app_group="").data()
     assert "webshop-internal" not in [r["segment"] for r in at_risk]

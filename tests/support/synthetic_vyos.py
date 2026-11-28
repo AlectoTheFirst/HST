@@ -184,8 +184,9 @@ def _seal(built: Mapping[str, str | Refusal], *, rib_text: bool, capture: str) -
     """The payload `_afetch_over` seals from `built`, key order included.
 
     `rib_text` False is the payload of the base record, with every RIB answer
-    decoded; True is this tree's, which keeps the text and reads the neighbor
-    table after the addresses. Everything else is the same in both:
+    decoded; True is this tree's, which keeps the text, reads the neighbor
+    table after the addresses and reads the IPv6 MTU after the link speeds.
+    Everything else is the same in both:
     the command order, the `<key>_error` notes and `[]` stand-ins of a failed
     read, the outcome of every command.
     """
@@ -229,6 +230,8 @@ def _seal(built: Mapping[str, str | Refusal], *, rib_text: bool, capture: str) -
     if rib_text:
         raw["neigh"] = optional("neigh", commands["neigh"])
     raw["link_speeds"] = optional("link_speeds", commands["link_speeds"], as_text)
+    if rib_text:
+        raw["ipv6_mtu"] = optional("ipv6_mtu", commands["ipv6_mtu"], as_text)
     raw["routes"] = optional("routes", commands["routes"], rib_parse)
     raw["routes6"] = optional("routes6", commands["routes6"], rib_parse)
     static = ((raw["config"].get("protocols") or {}).get("static") or {}).get("table") or {}
@@ -514,6 +517,23 @@ def defaults_free(batch: Batch) -> Batch:
                 else r
                 for r in batch.rels
             ],
+        }
+    )
+
+
+def ipv6_mtu_free(batch: Batch) -> Batch:
+    """`batch` without the MtuObservation nodes of the `ipv6_protocol` slot
+    and their HAS_MTU edges. The base record does not cover the `ipv6_mtu`
+    read."""
+    dropped = {
+        n.uid
+        for n in batch.nodes
+        if n.label == "MtuObservation" and n.props.get("enforcement_key") == "ipv6_protocol"
+    }
+    return batch.model_copy(
+        update={
+            "nodes": [n for n in batch.nodes if n.uid not in dropped],
+            "rels": [r for r in batch.rels if r.end_uid not in dropped],
         }
     )
 

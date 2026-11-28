@@ -369,6 +369,49 @@ def test_the_ends_of_an_edge_over_its_cap_are_listed(monkeypatch):
     assert out["graph"]["truncated"] is True
 
 
+def test_a_row_lists_the_nodes_and_edges_that_the_caps_dropped(monkeypatch):
+    a, _b, rel = _graph_fixture()
+    monkeypatch.setattr(tables, "MAX_GRAPH_NODES", 1)
+    _stub_session(monkeypatch, [{"n": a}, {"r": rel}, {"n": a}])
+    out = run_readonly(Settings(_env_file=None), "q", {}, graph=True)
+    assert "dropped" not in out["data"][0]
+    assert out["data"][1]["nodes"] == ["4:x:1"]
+    assert out["data"][1]["dropped"] == {"nodes": ["4:x:2"], "relationships": ["4:x:9"]}
+    assert "dropped" not in out["data"][2]
+
+
+def test_a_row_lists_the_ends_of_an_edge_over_its_cap_that_the_payload_lacks(monkeypatch):
+    a, _b, rel = _graph_fixture()
+    monkeypatch.setattr(tables, "MAX_GRAPH_RELS", 0)
+    monkeypatch.setattr(tables, "MAX_GRAPH_NODES", 1)
+    _stub_session(monkeypatch, [{"a": a}, {"r": rel}])
+    out = run_readonly(Settings(_env_file=None), "q", {}, graph=True)
+    assert out["data"][1]["nodes"] == ["4:x:1"]
+    assert out["data"][1]["dropped"] == {"nodes": ["4:x:2"], "relationships": ["4:x:9"]}
+
+
+def test_a_dropped_end_that_a_later_column_adds_is_not_listed(monkeypatch):
+    a, b, rel = _graph_fixture()
+    monkeypatch.setattr(tables, "MAX_GRAPH_RELS", 0)
+    _stub_session(monkeypatch, [{"r": rel, "a": a, "b": b}])
+    out = run_readonly(Settings(_env_file=None), "q", {}, graph=True)
+    assert out["data"][0]["dropped"] == {"nodes": [], "relationships": ["4:x:9"]}
+
+
+def test_the_dropped_id_bytes_count_toward_the_result_budget(monkeypatch):
+    a, *_ = _graph_fixture()
+    monkeypatch.setattr(tables, "MAX_GRAPH_NODES", 0)
+    _stub_session(monkeypatch, [{"hostname": "core1", "_d": a}])
+    row_bytes = len(json.dumps({"hostname": "core1"}))
+    ids_bytes = len(json.dumps([])) + len(json.dumps({"nodes": ["4:x:1"], "relationships": []}))
+    monkeypatch.setattr(tables, "MAX_RESULT_BYTES", row_bytes + ids_bytes)
+    out = run_readonly(Settings(_env_file=None), "q", {}, graph=True)
+    assert out["data"][0]["dropped"] == {"nodes": ["4:x:1"], "relationships": []}
+    monkeypatch.setattr(tables, "MAX_RESULT_BYTES", row_bytes + ids_bytes - 1)
+    with pytest.raises(ResultTooLarge):
+        run_readonly(Settings(_env_file=None), "q", {}, graph=True)
+
+
 def test_rows_carry_no_node_index_without_the_graph(monkeypatch):
     a, *_ = _graph_fixture()
     _stub_session(monkeypatch, [{"hostname": "core1", "_d": a}])

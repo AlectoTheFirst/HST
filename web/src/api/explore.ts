@@ -1,7 +1,7 @@
 /**
  * Client for /api/explore: graph search, node browsing, schema and statistics
- * (app/routes/explore.py). Every route reads the current snapshot and is open
- * to any role with graph.read.
+ * (app/routes/explore.py). A route reads the current snapshot, or the snapshot
+ * that the call names. Every route is open to any role with graph.read.
  */
 
 import { api } from "./client";
@@ -138,6 +138,9 @@ export interface RouteSearchResult {
   items: RouteSearchRow[];
 }
 
+/** The bound of POST /explore/elements: MAX_ELEMENT_WEIGHT in routes/explore.py. */
+export const ELEMENT_WEIGHT = 300;
+
 function query(params: Record<string, string | number | undefined>): string {
   const q = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== "") q.set(key, String(value));
@@ -159,12 +162,26 @@ export const exploreApi = {
     if (params.snapshot !== undefined) q.set("snapshot", String(params.snapshot));
     return api<SearchAnswer>(`/explore/search?${q.toString()}`);
   },
-  node: (uid: string) => api<NodeResult>(`/explore/node${query({ uid })}`),
-  neighbors: (params: { uid: string; type: string; direction: "out" | "in"; label?: string; offset?: number; limit?: number }) =>
+  /** `snapshot` names the run to read. The current snapshot is read without it. */
+  node: (uid: string, snapshot?: string) => api<NodeResult>(`/explore/node${query({ uid, snapshot })}`),
+  neighbors: (params: {
+    uid: string;
+    type: string;
+    direction: "out" | "in";
+    label?: string;
+    offset?: number;
+    limit?: number;
+    snapshot?: string;
+  }) =>
     api<NeighborPage>(`/explore/neighbors${query(params)}`),
   routes: (params: { uid: string; address?: string; prefix?: string; protocol?: string; offset?: number; limit?: number }) =>
     api<RoutePage>(`/explore/routes${query(params)}`),
   routeSearch: (q: string, limit = 100) => api<RouteSearchResult>(`/explore/route-search${query({ q, limit })}`),
+  /** The nodes and relationships with these element ids in the snapshot
+   *  `snapshot`, or else in the current snapshot. The nodes plus 2 per
+   *  relationship are at most ELEMENT_WEIGHT. */
+  elements: (body: { nodes: string[]; relationships: string[]; snapshot?: string }) =>
+    api<{ graph: ResultGraph }>("/explore/elements", { method: "POST", body }),
   values: (label: string, property: string, q: string, limit = 20) =>
     api<{ items: CountRow[] }>(`/explore/values${query({ label, property, q, limit })}`),
 };

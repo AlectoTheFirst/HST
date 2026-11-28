@@ -155,6 +155,20 @@ These code paths set the query parameter `$snap`.
 | `src/hst/path/session.py` `_read` | the parameter `snap` of the caller. Without it, the `cts` of the session, or `LIVE_SNAP` for a session without `cts` |
 | `src/hst/app/tables.py` `run_readonly` | the parameter `snap` of the caller. Without it, the result of `src/hst/core/snapshot.py` `snap_param` for the run key of the run pointer |
 | a caller that passes the parameter `snap` to the database session, such as `src/hst/app/routes/explore.py` `_snap` | the value of the caller. `_snap` returns the result of `snap_param` for the `cts` of its `Snapshot` |
+| `src/hst/app/routes/explore.py` `named_snap` | the result of `snap_param` for the run key of the request field `snapshot`, or for the run pointer without the field. The run key goes through `pinned_run`, and the read holds a reader lease on the run |
+
+These 4 routes read the run of the request field `snapshot` through `named_snap`. Without the field they read the run of the run pointer.
+
+| Route | Field |
+|---|---|
+| `POST /api/queries/{key}` | the body field `snapshot` |
+| `POST /api/explore/elements` | the body field `snapshot` |
+| `GET /api/explore/node` | the query parameter `snapshot` |
+| `GET /api/explore/neighbors` | the query parameter `snapshot` |
+
+`POST /api/queries/{key}` answers 400 for a named run if the Cypher of the entry has no `$snap`.
+
+`POST /api/queries/{key}/compare` runs the entry in the run of `snapshot` and in the run of `against`, or of the run pointer without `against`. `src/hst/query_compare.py` `compare_tables` gives each row the state `added`, `removed`, `changed` or `same`. The rows pair on the columns of `row_key`, from `src/hst/queries.py` `ROW_KEYS`. The whole row is the identity of a row if the entry has no `row_key`, if a key column is not in the result, or if 2 rows of 1 run have the same key. A list cell is compared without its order. `partial` is true if a run has more rows than `MAX_ROWS`, or if a run has as many rows as the `LIMIT` at the end of the Cypher. The response holds `graph` for the newer run and `old_graph` for the older run.
 
 For a `Snapshot` with a run key, `src/hst/path/session.py` `pinned` wraps a database session in a `CycleSession` that holds the `cts` and the `Snapshot`. For a `Snapshot` without a run key, it returns the database session. `src/hst/core/snapshot.py` `snap_param` returns `LIVE_SNAP` for a `cts` of `None`. `LIVE_SNAP` is the string `live`. No node has this value in `collection_ts`, and the guard `x.collection_ts = $snap` matches no node. `src/hst/path/trace.py` `_pinned_session` raises `NoRun` for a database session without a run.
 
@@ -219,6 +233,10 @@ Each one calls `src/hst/app/store/pg.py` `PgStore.lease_run`. The method writes 
 | bytes of rows and graph | `MAX_RESULT_BYTES` | 4 MiB | `ResultTooLarge`, and the route answers 400 |
 | nodes of the graph | `MAX_GRAPH_NODES` | 300 | `truncated` is true in the key `graph` |
 | relationships of the graph | `MAX_GRAPH_RELS` | 600 | `truncated` is true in the key `graph` |
+
+With `graph=True`, each row of the result has `nodes`, the element ids of the graph nodes that the record touched, in the order of first contact. A row that touched a node or a relationship above the 2 graph limits also has `dropped`, with the lists `nodes` and `relationships` of those element ids.
+
+`POST /api/explore/elements` returns the nodes and the relationships of the element ids in the body lists `nodes` and `relationships` as a graph payload. A relationship comes with its 2 end nodes. The route answers 422 if the count of nodes plus 2 for each relationship is above `src/hst/app/routes/explore.py` `MAX_ELEMENT_WEIGHT`, 300. An element id that the run does not hold is not in the answer.
 
 `run_cypher` does not call `check_pinned`. `run_readonly` skips `check_readonly` for a caller that passes `trusted=True`. These callers are in `src/hst/app/routes/queries.py`, `src/hst/app/routes/explore.py` and `src/hst/twin_tools/query.py`.
 

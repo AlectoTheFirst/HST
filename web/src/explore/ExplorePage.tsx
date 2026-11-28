@@ -1,9 +1,11 @@
 /** Picking a catalog entry preselects its form and does not run it. */
 
-import { useEffect, useState, useId } from "react";
+import { useEffect, useMemo, useState, useId } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "../api/client";
-import type { QueryCatalog, QueryResult } from "../api/types";
+import type { QueryCatalog, QueryCompare, QueryResult, SnapshotList } from "../api/types";
+import { formatSnapshotDate } from "../flowdesk/SnapshotPicker";
+import { compareResult } from "./compareModel";
 import { QueryForm } from "./QueryForm";
 import { ResultCard } from "./ResultCard";
 import { CypherEditor } from "./CypherEditor";
@@ -24,6 +26,15 @@ const TABS: ReadonlyArray<readonly [Tab, string]> = [["search", "Search"], ["sch
 type RunSpec =
   | { type: "canned"; key: string; params: Record<string, string> }
   | { type: "cypher"; query: string; params?: Record<string, string> };
+
+type CompareSpec = { key: string; params: Record<string, string>; snapshot: string };
+
+function runCompare(spec: CompareSpec): Promise<QueryCompare> {
+  return api<QueryCompare>(`/queries/${encodeURIComponent(spec.key)}/compare`, {
+    method: "POST",
+    body: { params: spec.params, snapshot: spec.snapshot },
+  });
+}
 
 function runSpec(spec: RunSpec): Promise<QueryResult> {
   return spec.type === "canned"
@@ -103,6 +114,9 @@ export default function ExplorePage({
   }, [queryKey, cypher, queryNonce]);
 
   const mutation = useMutation<QueryResult, ApiError, RunSpec>({ mutationFn: runSpec });
+  const comparison = useMutation<QueryCompare, ApiError, CompareSpec>({ mutationFn: runCompare });
+  // The run id to compare with, for the run of the query at `at`.
+  const [compareFor, setCompareFor] = useState({ at: 0, value: "" });
 
   const { reset } = mutation;
   useEffect(() => {
@@ -113,6 +127,26 @@ export default function ExplorePage({
     selection?.kind === "query"
       ? catalog.data?.queries.find((q) => q.key === selection.key)
       : undefined;
+  const compareWith = compareFor.at === mutation.submittedAt ? compareFor.value : "";
+  const ran = mutation.isSuccess && mutation.variables?.type === "canned" ? mutation.variables : null;
+  // A query that reads no snapshot has no comparison.
+  const comparable = !!ran && !!selectedQuery && selectedQuery.key === ran.key && selectedQuery.cypher.includes("$snap");
+  const snapshots = useQuery({
+    queryKey: ["snapshots"],
+    queryFn: () => api<SnapshotList>("/snapshots"),
+    enabled: comparable,
+  });
+  const older = (snapshots.data?.snapshots ?? []).filter((s) => s.ts_ms !== snapshots.data?.current);
+  const compared = useMemo(
+    () =>
+      compareWith && comparison.data && comparison.variables?.snapshot === compareWith ? compareResult(comparison.data) : null,
+    [compareWith, comparison.data, comparison.variables],
+  );
+  const chooseCompare = (value: string) => {
+    setCompareFor({ at: mutation.submittedAt, value });
+    if (value && ran) comparison.mutate({ key: ran.key, params: ran.params, snapshot: value });
+    else comparison.reset();
+  };
   const canOperate = !!user && atLeast(user.role, "operator");
   const isCypher = selection?.kind === "cypher" || (!selection && canOperate);
 
@@ -120,7 +154,11 @@ export default function ExplorePage({
     ? mutation.error instanceof ApiError
       ? mutation.error.message
       : "query failed"
-    : null;
+    : compareWith && comparison.isError
+      ? comparison.error instanceof ApiError
+        ? comparison.error.message
+        : "comparison failed"
+      : null;
 
   return (
     <div className="explore-layout">
@@ -188,9 +226,29 @@ export default function ExplorePage({
         {/* A query that returns scalars has no entities: the card is the table
             alone. Keyed on the run and its status, so a new result starts a new
             view graph and an empty selection. */}
+        {comparable && older.length > 0 && (
+          <div className="rc-compare">
+            <label className="eyebrow" htmlFor={`${tabsId}-compare`}>Compare with</label>
+            <select
+              id={`${tabsId}-compare`}
+              value={compareWith}
+              disabled={comparison.isPending}
+              onChange={(e) => chooseCompare(e.target.value)}
+            >
+              <option value="">No comparison</option>
+              {older.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {formatSnapshotDate(s.ts_ms) + (s.degraded ? " (degraded)" : "")}
+                </option>
+              ))}
+            </select>
+            {comparison.isPending && <span className="hint">Loading</span>}
+          </div>
+        )}
         <ResultCard
-          key={`${mutation.submittedAt}:${mutation.status}`}
-          result={mutation.data ?? null}
+          key={`${mutation.submittedAt}:${mutation.status}:${comparison.submittedAt}:${comparison.status}`}
+          result={compared?.result ?? mutation.data ?? null}
+          compare={compared?.compare}
           onOpen={openNode}
           objectPanel={objectPanel}
         />

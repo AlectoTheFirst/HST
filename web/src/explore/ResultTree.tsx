@@ -8,6 +8,10 @@
  *
  * The tree mounts when the user selects the Tree view. If rows are picked then,
  * it opens the path from each row root to the other nodes of the row.
+ *
+ * A row with no node in the view graph is a row item. A row item, and the
+ * "Load rows" item of a root, load the dropped ids of their rows with
+ * `onLoadRows`. After the load of a row item, its root opens.
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -27,6 +31,11 @@ import {
   keepFiltered,
   groupText,
   itemText,
+  labelsOf,
+  loadText,
+  nodeTest,
+  propertiesOf,
+  detailKey,
   RESULT_PAGE,
   reveal,
   revealNode,
@@ -34,7 +43,10 @@ import {
   summary,
   type Adjacency,
   type DetailState,
+  type NodeFilter,
   type PageState,
+  type RowLoadState,
+  type TopEntry,
   type TreeInput,
   type TreeItem,
 } from "./treeModel";
@@ -61,6 +73,12 @@ export function ResultTree({
   adj,
   roots,
   rowsOfRoot,
+  top,
+  pending,
+  rowText,
+  rowLoadable,
+  rowsFull = false,
+  onLoadRows,
   resultRels,
   sel,
   full,
@@ -69,21 +87,36 @@ export function ResultTree({
   onGraph,
   onOpen,
   objectPanel,
+  rootTags,
+  runOf,
 }: {
   rows: readonly ResultRow[];
   graph: ResultGraph;
   adj: Adjacency;
   roots: readonly string[];
   rowsOfRoot: ReadonlyMap<string, number[]>;
+  top?: readonly TopEntry[];
+  pending?: ReadonlyMap<string, number[]>;
+  rowText?: (index: number) => string;
+  rowLoadable?: (index: number) => boolean;
+  /** The view graph is at its row load cap. */
+  rowsFull?: boolean;
+  onLoadRows?: (indexes: readonly number[]) => Promise<void>;
   resultRels: ReadonlySet<string>;
   sel: ResultSelection;
   /** The view graph is at its node cap. */
   full: boolean;
   slotOf: (label: string) => number;
   palette: Palette;
-  onGraph: (payload: ResultGraph) => void;
+  /** `run` is the run id of a payload of an older run. */
+  onGraph: (payload: ResultGraph, run?: string) => void;
   onOpen: (uid: string) => void;
   objectPanel?: (node: { labels: string[]; properties: Record<string, unknown> }) => React.ReactNode;
+  /** The tags of a root node, such as the row states of a comparison. */
+  rootTags?: (nodeId: string) => readonly string[];
+  /** The run id that holds a node of an older run. The Tree reads the detail
+   *  and the pages of such a node in that run. */
+  runOf?: (nodeId: string) => string | undefined;
 }) {
   const base = useId();
   const treeRef = useRef<HTMLDivElement>(null);
@@ -113,36 +146,58 @@ export function ResultTree({
   const [limits, setLimits] = useState<ReadonlyMap<string, number>>(new Map());
   const [pages, setPages] = useState<ReadonlyMap<string, PageState>>(new Map());
   const [filter, setFilter] = useState("");
+  const [types, setTypes] = useState<ReadonlySet<string>>(new Set());
+  const [property, setProperty] = useState("");
+  const [value, setValue] = useState("");
+  const [rowLoads, setRowLoads] = useState<ReadonlyMap<string, RowLoadState>>(new Map());
+  // the row whose root opens once its load is in the view graph
+  const [opening, setOpening] = useState<number | null>(null);
   const [status, setStatus] = useState("");
   const [fallback, setFallback] = useState<string | null>(null);
 
-  // The node details of the open nodes, with the same query key as the Search
-  // tab and the canvas, so the cache is shared.
-  const uids = useMemo(() => {
+  // The uid and the run of each detail key of the view graph.
+  const keyInfo = useMemo(() => {
+    const map = new Map<string, { uid: string; run?: string }>();
+    for (const [id, node] of adj.nodes) {
+      const key = detailKey({ adj, runOf }, id);
+      const uid = node.properties.uid;
+      if (key && typeof uid === "string") map.set(key, { uid, run: runOf?.(id) });
+    }
+    return map;
+  }, [adj, runOf]);
+  // The node details of the open nodes. A node of the current snapshot has the
+  // same query key as in the Search tab and the canvas, so the cache is shared.
+  const keys = useMemo(() => {
     const out: string[] = [];
     for (const key of open) {
       const id = nodeOfKey(key);
-      const uid = id ? adj.nodes.get(id)?.properties.uid : undefined;
-      if (typeof uid === "string" && uid && !out.includes(uid)) out.push(uid);
+      const dkey = id ? detailKey({ adj, runOf }, id) : undefined;
+      if (dkey && !out.includes(dkey)) out.push(dkey);
     }
     return out;
-  }, [open, adj]);
+  }, [open, adj, runOf]);
   const details = useQueries({
-    queries: uids.map((uid) => ({ queryKey: ["explore", "node", uid], queryFn: () => exploreApi.node(uid) })),
+    queries: keys.map((key) => {
+      const { uid, run } = keyInfo.get(key)!;
+      return {
+        queryKey: run ? ["explore", "node", uid, run] : ["explore", "node", uid],
+        queryFn: () => exploreApi.node(uid, run),
+      };
+    }),
   });
   const detailOf = useMemo(() => {
     const map = new Map<string, { state: DetailState; refetch: () => void }>();
-    uids.forEach((uid, i) => {
+    keys.forEach((key, i) => {
       const q = details[i];
       const state: DetailState = q.data
         ? { status: "ok", groups: q.data.neighbors }
         : q.isError
           ? { status: "error", message: message(q.error) }
           : { status: "loading" };
-      map.set(uid, { state, refetch: () => void q.refetch() });
+      map.set(key, { state, refetch: () => void q.refetch() });
     });
     return map;
-  }, [uids, details]);
+  }, [keys, details]);
 
   const input: TreeInput = useMemo(
     () => ({
@@ -150,16 +205,26 @@ export function ResultTree({
       roots,
       rowsOfRoot,
       resultRels,
-      detail: (uid) => detailOf.get(uid)?.state,
-      page: (uid, gid) => pages.get(`${uid}|${gid}`),
+      detail: (key) => detailOf.get(key)?.state,
+      page: (key, gid) => pages.get(`${key}|${gid}`),
+      runOf,
       open,
       limits,
       full,
+      top,
+      pending,
+      rowText,
+      rowLoadable,
+      rowLoad: (key) => rowLoads.get(key),
+      rowsFull,
     }),
-    [adj, roots, rowsOfRoot, resultRels, detailOf, pages, open, limits, full],
+    [adj, roots, rowsOfRoot, resultRels, detailOf, pages, runOf, open, limits, full, top, pending, rowText, rowLoadable, rowLoads, rowsFull],
   );
-  const filtered = useMemo(() => filterTree(input, filter), [input, filter]);
-  const filtering = filter.trim() !== "";
+  const nodeFilter: NodeFilter = useMemo(() => ({ text: filter, types, property, value }), [filter, types, property, value]);
+  const filtered = useMemo(() => filterTree(input, nodeFilter), [input, nodeFilter]);
+  const filtering = nodeTest(nodeFilter) !== null;
+  const labels = useMemo(() => labelsOf(adj), [adj]);
+  const properties = useMemo(() => propertiesOf(adj, types), [adj, types]);
   const items = useMemo(() => {
     const pins = filtering ? new Set([...pinned, ...filtered.onPath]) : pinned;
     const rows = buildRows(input, filtering ? filtered.open : EMPTY, pins);
@@ -179,6 +244,16 @@ export function ResultTree({
   }, [items]);
   const at = cursor !== null && indexOf.has(cursor) ? indexOf.get(cursor)! : 0;
   const current: TreeItem | undefined = items[at];
+
+  // After a row load, the root of the row opens and takes the cursor.
+  if (opening !== null) {
+    setOpening(null);
+    const root = roots.find((id) => rowsOfRoot.get(id)?.includes(opening));
+    if (root !== undefined) {
+      setOpen((o) => new Set([...o, `n:${root}`]));
+      setCursor(`n:${root}`);
+    }
+  }
 
   // A focus from the picture moves the cursor to the first copy of the node,
   // and opens a path to it when no copy is visible.
@@ -224,32 +299,54 @@ export function ResultTree({
     });
   }
 
-  async function loadPage(uid: string, gid: string) {
-    const key = `${uid}|${gid}`;
+  async function loadPage(dkey: string, gid: string) {
+    const info = keyInfo.get(dkey);
+    if (!info) return;
+    const key = `${dkey}|${gid}`;
     const offset = pages.get(key)?.offset ?? 0;
     setPages((p) => new Map(p).set(key, { offset, status: "loading" }));
     try {
       const g = parseGid(gid);
-      const page = await exploreApi.neighbors({ uid, ...g, offset, limit: SNAPSHOT_PAGE });
+      const page = await exploreApi.neighbors({ uid: info.uid, ...g, offset, limit: SNAPSHOT_PAGE, snapshot: info.run });
       setPages((p) => new Map(p).set(key, { offset: offset + page.items.length, status: "idle" }));
-      if (page.graph) onGraph(page.graph);
+      if (page.graph) onGraph(page.graph, info.run);
     } catch (err) {
       setPages((p) => new Map(p).set(key, { offset, status: "error", message: message(err) }));
     }
   }
 
+  async function loadRows(item: TreeItem) {
+    if (!onLoadRows || !item.load || item.disabled || item.status === "loading") return;
+    const key = item.key;
+    setRowLoads((m) => new Map(m).set(key, { status: "loading" }));
+    try {
+      await onLoadRows(item.load);
+      setRowLoads((m) => {
+        const next = new Map(m);
+        next.delete(key);
+        return next;
+      });
+      if (item.kind === "row" && item.row !== undefined) setOpening(item.row);
+      else if (item.parent) setCursor(item.parent);
+    } catch (err) {
+      setRowLoads((m) => new Map(m).set(key, { status: "error", message: message(err) }));
+    }
+  }
+
   function act(item: TreeItem) {
-    if (item.kind === "ref" && item.target) {
+    if (item.load) {
+      void loadRows(item);
+    } else if (item.kind === "ref" && item.target) {
       const i = indexOf.get(item.target);
       if (i !== undefined) moveTo(i);
     } else if (item.kind === "more" && item.more === "result" && item.parent) {
       const parent = item.parent;
       setLimits((l) => new Map(l).set(parent, (l.get(parent) ?? RESULT_PAGE) + RESULT_PAGE));
-    } else if (item.kind === "more" && item.more === "snapshot" && !item.disabled && item.uid && item.group) {
-      void loadPage(item.uid, item.group.id);
+    } else if (item.kind === "more" && item.more === "snapshot" && !item.disabled && item.dkey && item.group) {
+      void loadPage(item.dkey, item.group.id);
     } else if (item.kind === "error" && item.retry) {
-      if (item.retry.kind === "detail") detailOf.get(item.retry.uid)?.refetch();
-      else void loadPage(item.retry.uid, item.retry.gid);
+      if (item.retry.kind === "detail") detailOf.get(item.retry.key)?.refetch();
+      else void loadPage(item.retry.key, item.retry.gid);
     }
   }
 
@@ -280,7 +377,7 @@ export function ResultTree({
       moveTo(at - 1);
     } else if (key === "ArrowRight" || key === "l") {
       handled();
-      if (current.kind === "ref" || current.kind === "more" || current.kind === "error") act(current);
+      if (current.kind === "ref" || current.kind === "more" || current.kind === "error" || current.kind === "row") act(current);
       else if (current.expandable && !current.open) toggle(current, true);
       else if (current.open && items[at + 1]?.parent === current.key) moveTo(at + 1);
     } else if (key === "ArrowLeft" || key === "h") {
@@ -328,6 +425,27 @@ export function ResultTree({
             }
           }}
         />
+        <TypePicker labels={labels} chosen={types} onChange={setTypes} />
+        <select
+          className="rtree-select"
+          aria-label="Property"
+          value={property}
+          onChange={(e) => setProperty(e.target.value)}
+        >
+          <option value="">Property</option>
+          {(property && !properties.includes(property) ? [property, ...properties] : properties).map((p) => (
+            <option key={p} value={p}>{p}</option>
+          ))}
+        </select>
+        {property && (
+          <input
+            type="search"
+            className="rtree-filter rtree-value"
+            aria-label="Value"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        )}
         <button
           type="button"
           className="secondary"
@@ -374,11 +492,12 @@ export function ResultTree({
             adj={adj}
             active={i === at}
             match={filtered.matches.has(item.key)}
+            tags={item.kind === "node" && item.level === 1 && item.nodeId && rootTags ? rootTags(item.nodeId) : undefined}
             slotOf={slotOf}
             palette={palette}
             onClick={() => {
               moveTo(i);
-              if (item.kind === "ref" || item.kind === "more" || item.kind === "error") act(item);
+              if (item.kind === "ref" || item.kind === "more" || item.kind === "error" || item.kind === "row") act(item);
             }}
             onToggle={() => {
               moveTo(i);
@@ -406,6 +525,36 @@ export function ResultTree({
   );
 }
 
+function TypePicker({ labels, chosen, onChange }: {
+  labels: readonly string[];
+  chosen: ReadonlySet<string>;
+  onChange: (next: ReadonlySet<string>) => void;
+}) {
+  const shown = [...new Set([...chosen, ...labels])];
+  return (
+    <details className="rtree-types">
+      <summary>{chosen.size > 0 ? [...chosen].join(", ") : "Types"}</summary>
+      <div className="rtree-types-list" role="group" aria-label="Types">
+        {shown.map((label) => (
+          <label key={label}>
+            <input
+              type="checkbox"
+              checked={chosen.has(label)}
+              onChange={(e) => {
+                const next = new Set(chosen);
+                if (e.target.checked) next.add(label);
+                else next.delete(label);
+                onChange(next);
+              }}
+            />{" "}
+            {label}
+          </label>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 function Item({
   id,
   item,
@@ -413,6 +562,7 @@ function Item({
   adj,
   active,
   match,
+  tags,
   slotOf,
   palette,
   onClick,
@@ -425,6 +575,7 @@ function Item({
   adj: Adjacency;
   active: boolean;
   match: boolean;
+  tags?: readonly string[];
   slotOf: (label: string) => number;
   palette: Palette;
   onClick: () => void;
@@ -472,6 +623,9 @@ function Item({
           <LabelChip label={primaryLabel(node)} slot={slotOf(primaryLabel(node))} palette={palette} />
           {summary(node) && <span className="rt-summary">{summary(node)}</span>}
           {item.snapshot && <span className="rt-tag">snapshot</span>}
+          {tags?.map((tag) => (
+            <span key={tag} className={`rt-tag rt-state-${tag}`}>{tag}</span>
+          ))}
         </>
       )}
       {item.kind === "group" && item.group && (
@@ -485,7 +639,23 @@ function Item({
           {node ? captionFull(node) : item.nodeId} <em>{item.reason === "above" ? "already open above" : "jump to its result branch"}</em>
         </span>
       )}
-      {item.kind === "more" && <span className={item.disabled ? "rt-more rt-disabled" : "rt-more"}>{itemText(adj, item)}</span>}
+      {item.kind === "more" && (
+        <span className={item.disabled && item.status === undefined ? "rt-more rt-disabled" : item.status === "error" ? "rt-error" : "rt-more"}>
+          {itemText(adj, item)}
+          {item.status === "error" && <span className="rt-more"> Try again</span>}
+        </span>
+      )}
+      {item.kind === "row" && (
+        <>
+          <span className="rt-rowtext">{item.text}</span>
+          {item.load && (
+            <span className={item.status === "error" ? "rt-error" : item.disabled || item.status === "loading" ? "hint" : "rt-tag"}>
+              {loadText(item)}
+              {item.status === "error" && <span className="rt-more"> Try again</span>}
+            </span>
+          )}
+        </>
+      )}
       {item.kind === "loading" && <span className="hint">Loading</span>}
       {item.kind === "error" && (
         <span className="rt-error">

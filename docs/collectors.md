@@ -53,12 +53,12 @@ Each section gives the fields that the `ConfigModel` adds to the base models of 
 
 | Item | Values |
 |---|---|
-| Classes of `CLASSES` | `fabricNode`, `topSystem`, `l1PhysIf`, `lldpAdjEp`, `pcAggrIf`, `cdpAdjEp`, `fvTenant`, `fvAp`, `fvAEPg`, `fvBD`, `fvSubnet`, `fvCtx`, `fvRsCtx`, `fvRsBd`, `vzBrCP`, `vzSubj`, `vzRsSubjFiltAtt`, `vzRsFiltAtt`, `vzRsSubjGraphAtt`, `vzFilter`, `vzEntry`, `fvRsProv`, `fvRsCons`, `l3extOut`, `l3extInstP`, `vnsAbsGraph`, `vnsGraphInst`, `vnsSvcRedirectPol`, `vnsRedirectDest`, `fvCEp`, `fvIp`, `fvRsPathAtt`, `fvRsDomAtt`, `ospfDom`, `ospfArea`, `ospfIf`, `ospfAdjEp` |
+| Classes of `CLASSES` | `fabricNode`, `topSystem`, `l1PhysIf`, `lldpAdjEp`, `pcAggrIf`, `cdpAdjEp`, `fvTenant`, `fvAp`, `fvAEPg`, `fvBD`, `fvSubnet`, `fvCtx`, `fvRsCtx`, `fvRsBd`, `vzBrCP`, `vzSubj`, `vzRsSubjFiltAtt`, `vzRsFiltAtt`, `vzRsSubjGraphAtt`, `vzFilter`, `vzEntry`, `fvRsProv`, `fvRsCons`, `l3extOut`, `l3extInstP`, `l3extRsEctx`, `l3extSubnet`, `vnsAbsGraph`, `vnsAbsNode`, `vnsGraphInst`, `vnsSvcRedirectPol`, `vnsRedirectDest`, `vnsLDevCtx`, `vnsLIfCtx`, `vnsRsLIfCtxToSvcRedirectPol`, `fvCEp`, `fvIp`, `fvRsPathAtt`, `fvRsDomAtt`, `ospfDom`, `ospfArea`, `ospfIf`, `ospfAdjEp` |
 | Classes of `CONTRACT_BYPASS_CLASSES` | `vzAny`, `vzRsAnyToProv`, `vzRsAnyToCons`, `vzRsAnyToConsIf`, `fvESg`, `fvRsScope` |
 | Classes of `BGP_CLASSES`, unless `capture_bgp` is `none` | `bgpPeerEntry`, `bgpPeerAfEntry` |
 | Classes of `MTU_CLASSES`, with `capture_mtu` | `l2InstPol`, `l3extRsPathL3OutAtt`, `l3extVirtualLIfP`, `pcRsMbrIfs` |
 | Sections | `policy`, `endpoint`, `mtu:<class>` for each class of `MTU_CLASSES`, `mtu:operational`, `mtu:member_state` |
-| Labels | `AciFilter`, `AppProfile`, `BridgeDomain`, `Contract`, `ContractSubject`, `Device`, `DvPortgroup`, `Endpoint`, `Epg`, `ExtEpg`, `Fabric`, `FilterEntry`, `Interface`, `IpAddress`, `L3Out`, `Lag`, `MtuObservation`, `OspfAdjacency`, `OspfArea`, `PbrDest`, `PbrPolicy`, `Pod`, `Port`, `Prefix`, `RoutingProcess`, `ServiceGraphInstance`, `ServiceGraphTemplate`, `Tenant`, `VrfInstance` |
+| Labels | `AciFilter`, `AppProfile`, `BridgeDomain`, `Contract`, `ContractSubject`, `Device`, `DvPortgroup`, `Endpoint`, `Epg`, `ExtEpg`, `Fabric`, `FilterEntry`, `Interface`, `IpAddress`, `L3Out`, `Lag`, `MtuObservation`, `OspfAdjacency`, `OspfArea`, `PbrDest`, `PbrPolicy`, `Pod`, `Port`, `Prefix`, `RoutingProcess`, `ServiceGraphInstance`, `ServiceGraphTemplate`, `ServiceNode`, `Tenant`, `VrfInstance` |
 | `SIDE_TABLES` | `ospf_lsdb`, `bgp_session_routes`, `bgp_sessions` |
 | `AUTHORITATIVE_SECTIONS` | none |
 
@@ -79,7 +79,8 @@ Limits:
 - A `bgp_sessions` row has no uptime, no prefix count and no capability list. `_BGP_AF_SAFI` holds the address families `ipv4-ucast` and `ipv6-ucast`.
 - The collector does not read the intra-EPG isolation of an EPG. `src/hst/path/gates/aci.py` `aci_contract_verdict` gives an intra-EPG flow the reason `intra-EPG flow; intra-EPG isolation is not collected`.
 - The collector reads `vzAny` with its preferred group and the ESG scope only as flags in `contract_bypass`.
-- From an L3Out, the collector reads `l3extOut` and `l3extInstP`. With `capture_mtu`, it also reads `l3extRsPathL3OutAtt` and `l3extVirtualLIfP`.
+- From an L3Out, the collector reads `l3extOut`, `l3extInstP`, `l3extRsEctx` and `l3extSubnet`. An external EPG matches each subnet that has the scope `import-security`. With `capture_mtu`, it also reads `l3extRsPathL3OutAtt` and `l3extVirtualLIfP`.
+- From a service graph, the collector reads `vnsAbsGraph`, `vnsAbsNode`, `vnsGraphInst`, `vnsSvcRedirectPol`, `vnsRedirectDest`, `vnsLDevCtx`, `vnsLIfCtx` and `vnsRsLIfCtxToSvcRedirectPol`. A device selection policy binds the redirect policy of a connector to each contract of its tenant that applies a matching graph. The collector does not read the bridge domain of a connector.
 - The section `mtu:operational` and the section `mtu:member_state` always get `unsupported`.
 
 ### `checkpoint`
@@ -543,7 +544,7 @@ If the read `config` or the read `version` fails, the fetch fails. Each other re
 
 | Item | Values |
 |---|---|
-| Reads of `READ_COMMANDS` | `config`, `version`, `links`, `addrs`, `routes`, `routes6`, `link_speeds`, `neigh` |
+| Reads of `READ_COMMANDS` | `config`, `version`, `links`, `addrs`, `routes`, `routes6`, `link_speeds`, `ipv6_mtu`, `neigh` |
 | Reads for each numeric key of `protocols static table` | `routes_table_<N>`, `routes6_table_<N>` |
 | Reads of `_OSPF_SUBCOMMANDS` for each VRF with `protocols ospf` | `process`, `interfaces`, `neighbors`, `lsdb_router`, `lsdb_network`, `lsdb_summary`, `lsdb_asbr_summary`, `lsdb_external`, `lsdb_nssa_external` |
 | BGP reads | `BGP_SUMMARY_COMMAND`, `BGP_NEIGHBORS_COMMAND`, and `bgp_route_command` for each target with the 3 directions of `BGP_DIRECTION_KEYWORDS`: `received-routes`, `routes` and `advertised-routes` |

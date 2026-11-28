@@ -15,7 +15,7 @@ from hst.impact.evaluate import Interface, Member, Network, RequestSet, _Overlay
 from hst.path.gates.routing import _rib_route
 from hst.path.trace import _exit_key
 from hst.path.verdict import DENY, INDETERMINATE, classify_action
-from hst.policy.graph import INTRA_ZONE, ZONE_INGRESS_UNKNOWN, GraphPolicyNormalizer
+from hst.policy.graph import INTRA_ZONE, ZONE_INGRESS_UNKNOWN, GraphPolicyNormalizer, acl_governs
 from hst.policy.ir import (
     AllOf,
     AnyOf,
@@ -33,7 +33,9 @@ from . import vsx_topology
 from .checkpoint_graph import checkpoint_bound, checkpoint_policy, unknown_checkpoint_policy
 from .evidence import EvidenceEvaluation, scope_evidence
 from .gates import (
+    aci_fabric_contexts,
     expand_aci_contracts,
+    expand_aci_reply_redirects,
     expand_device_gates,
     expand_zpa_broker,
     merge_choice_assignments,
@@ -107,6 +109,23 @@ def _redirect_targets(graph: GraphInventory, interface_uid: str) -> set[str]:
         for target in graph.targets(rule.uid, "REDIRECTS_VIA")
         if "VrfInstance" in target.labels
     }
+
+
+def _aci_redirect_owners(graph: GraphInventory, interfaces: _Interfaces) -> dict[str, Interface]:
+    """The interface that holds each redirect destination of a contract with a
+    service graph (`gates._aci_contract_redirect`).
+
+    An address that no interface holds, or that several interfaces hold, has
+    no entry."""
+    found: dict[str, Interface] = {}
+    for contract in graph.labels.get("Contract", ()):
+        for relation in graph.outgoing.get((contract, "REDIRECTS_VIA"), ()):
+            for destination in graph.targets(relation.end, "HAS_DEST"):
+                address = destination.props.get("ip")
+                owners = interfaces.holding(address) if address else ()
+                if len(owners) == 1 and owners[0].context_uid:
+                    found[str(address)] = owners[0]
+    return found
 
 
 def _attachment_interface(
@@ -219,7 +238,9 @@ def _bindings(
     device. Such a zone-pair rulebase has no ENFORCES relation (a VyOS named
     ruleset, a UniFi zone policy). A rulebase of the other address family is
     no candidate. An input or output chain is no candidate. These chains
-    judge traffic to and from the device itself. Beside a zone pair that
+    judge traffic to and from the device itself. An interface ACL with each
+    binding on another interface than those of the flow is no candidate
+    (`_acl_governs`). Beside a zone pair that
     receives the flow, a device-wide rulebase is bound only when the graph
     records its chain. A zone pair has no installation relation. Its policy
     establishes a permit proof only when the rulebase records its own
@@ -238,6 +259,7 @@ def _bindings(
     candidates: list[tuple[str, list[Mapping[str, Any]]]] = []
     zone_received = False
     zone_pair_bound = False
+    ingress_name, egress_name = _interface_name(graph, ingress), _interface_name(graph, egress)
     for rulebase_uid in graph.labels.get("FwRulebase", ()):
         base = graph.nodes[rulebase_uid]
         if base.props.get("kind") == "nat" or _rulebase_af(base) not in (None, af):
@@ -276,6 +298,8 @@ def _bindings(
             else:
                 zone_received = True
             zone_pair_bound = True
+        if _acl_governs(graph, rulebase_uid, ingress_name, egress_name) is False:
+            continue
         candidates.append((rulebase_uid, applicable))
     source_zone, destination_zone = _zone_of(graph, ingress), _zone_of(graph, egress)
     if (
@@ -355,6 +379,24 @@ def _bindings(
     if scope_gaps:
         installation = AllOf((installation, *scope_gaps))
     return tuple(sorted(bound)), installation
+
+
+def _acl_governs(
+    graph: GraphInventory, rulebase_uid: str, ingress_name: str | None, egress_name: str | None
+) -> bool | None:
+    """Return `acl_governs` for the interface ACL `rulebase_uid` and the
+    interface names of a flow.
+
+    The result is True for a rulebase that is no interface ACL and for a
+    Check Point rulebase."""
+    base = graph.nodes.get(rulebase_uid)
+    if (
+        base is None
+        or base.props.get("match_context") != "interface-acl"
+        or base.props.get("vendor") == "checkpoint"
+    ):
+        return True
+    return acl_governs(graph, base, ingress_name, egress_name)
 
 
 def _unreported_elsewhere(
@@ -596,13 +638,27 @@ def _access_policy(graph, context, device_uid, ingress, egress, af, state):
             else:
                 # The walk identifies interfaces by uid. Rule scopes and ACL
                 # bindings use the interface name.
+                ingress_name, egress_name = _interface_name(graph, ingress), _interface_name(graph, egress)
                 policy = GraphPolicyNormalizer(graph, context).policy(
                     rulebases,
                     installation=installation,
-                    ingress=_interface_name(graph, ingress),
-                    egress=_interface_name(graph, egress),
+                    ingress=ingress_name,
+                    egress=egress_name,
                     state=state,
                 )
+                # The default action of an interface ACL is unknown when the
+                # flow has no interface name on the side of its binding.
+                undecided = {
+                    uid for uid in rulebases if _acl_governs(graph, uid, ingress_name, egress_name) is None
+                }
+                if undecided:
+                    policy = replace(
+                        policy,
+                        layers=tuple(
+                            replace(layer, default="unknown") if layer.uid in undecided else layer
+                            for layer in policy.layers
+                        ),
+                    )
     else:
         firewall_node = graph.nodes.get(context.firewall_instance)
         device_node = graph.nodes.get(device_uid)
@@ -1324,6 +1380,11 @@ def request_devices(network: Network, request: RequestSet) -> frozenset[str]:
     return frozenset(devices)
 
 
+# The location prefix of the unknown terminal of a routing state whose context
+# has no collected routing table (`Network.unobserved`).
+ROUTE_NOT_OBSERVED = "terminal:route-not-observed:"
+
+
 class _LongestMatch:
     """The rows of one context sorted on (family, network address)."""
 
@@ -1372,17 +1433,59 @@ def _lpm_predicate(row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]], af
     return _LongestMatch([item for item in rows if str(item.get("context_uid")) == context]).predicate(row)
 
 
+# The state of the member that forwards for a first-hop redundancy group
+# (core/labels.py `HAS_IP`).
+_FHRP_FORWARDING = {"hsrp": "active", "vrrp": "master"}
+
+
+def _fhrp_standby_addresses(graph: GraphInventory, interface_uid: str) -> tuple[str, ...]:
+    """The virtual addresses of the first-hop redundancy groups in which the
+    interface does not forward. The rule is the rule of the tracer
+    (path/trace.py). Each member of the group has a recorded state, and 1
+    other member has the forwarding state."""
+    out = []
+    for held in graph.outgoing.get((interface_uid, "HAS_IP"), ()):
+        kind = str(held.props.get("fhrp") or "").lower()
+        if kind not in _FHRP_FORWARDING:
+            continue
+        states = [
+            str(member.props.get("state") or "").lower()
+            for member in graph.incoming.get((held.end, "HAS_IP"), ())
+            if str(member.props.get("fhrp") or "").lower() == kind
+            and member.props.get("group") == held.props.get("group")
+        ]
+        own = str(held.props.get("state") or "").lower()
+        address = graph.nodes[held.end].props.get("ip") if held.end in graph.nodes else None
+        if (
+            address
+            and not {"", "unknown"} & set(states)
+            and states.count(_FHRP_FORWARDING[kind]) == 1
+            and own != _FHRP_FORWARDING[kind]
+        ):
+            out.append(str(address))
+    return tuple(out)
+
+
 def _source_attachments(
-    network: Network, request: RequestSet, af: int
+    network: Network, request: RequestSet, af: int, graph: GraphInventory | None = None
 ) -> dict[str, tuple[tuple[int, int, int], ...]]:
-    """Intersect every source interval with every qualified interface prefix."""
+    """Intersect every source interval with every qualified interface prefix.
+
+    With `graph`, a prefix whose first-hop redundancy group has another
+    member as its forwarder is no attachment of the interface
+    (`_fhrp_standby_addresses`)."""
     attached: dict[str, set[tuple[int, int, int]]] = defaultdict(set)
     for interface in network.interfaces:
         if interface.context_uid is None:
             continue
+        standby = (
+            [ip_address(value) for value in _fhrp_standby_addresses(graph, interface.uid)]
+            if graph is not None
+            else []
+        )
         for prefix_text in interface.prefixes:
             prefix = ip_network(prefix_text, strict=False)
-            if prefix.version != af:
+            if prefix.version != af or any(address in prefix for address in standby):
                 continue
             low, high = int(prefix.network_address), int(prefix.broadcast_address)
             for family, source_low, source_high in request.sources:
@@ -1454,6 +1557,7 @@ def normalize_network(
     all_by_context = _by_context(all_rows)
     transit_graph = graph if has_vsx_transit else None
     visited: set[str] = set()
+    starts: set[str | None] | frozenset[str] = frozenset()
     # `routed` holds the destinations that discovery routes toward. None selects every route.
     routed: list[tuple[int, int]] | None = None
     if _all_routes:
@@ -1472,14 +1576,22 @@ def normalize_network(
         )
     else:
         routed = _member_ranges(request, af) + list(_rewrite_seeds)
-        rows, visited = _discover(
-            interfaces,
-            af,
-            all_by_context,
-            _request_starts(network, request, af),
-            routed,
-            transit_graph,
-        )
+        starts = _request_starts(network, request, af)
+        rows, visited = _discover(interfaces, af, all_by_context, starts, routed, transit_graph)
+    redirect_owners = _aci_redirect_owners(graph, interfaces)
+    if routed is not None and redirect_owners and visited & aci_fabric_contexts(graph, af):
+        # A contract with a service graph redirects into the context of its redirect destination.
+        redirected = {str(owner.context_uid) for owner in redirect_owners.values()} - visited
+        if redirected:
+            rows, visited = _discover(
+                interfaces,
+                af,
+                all_by_context,
+                {*starts, *redirected},
+                routed,
+                transit_graph,
+                redirects=graph if _reply_scope is not None else None,
+            )
     choices, alternatives, choices_complete = _choice_catalog(rows)
     routing_contexts = {str(item["uid"]): item for item in network.routing.contexts}
     contexts = {str(row["context_uid"]) for row in rows}
@@ -1502,11 +1614,16 @@ def normalize_network(
     for context_uid, extra in (_reply_ingresses or {}).items():
         if context_uid in contexts:
             ingresses.setdefault(context_uid, {None}).update(extra)
+    # A redirected packet enters the context of its redirect destination by the
+    # interface that holds the destination.
+    for owner in redirect_owners.values():
+        if owner.context_uid in contexts:
+            ingresses.setdefault(str(owner.context_uid), {None}).add(owner.uid)
     # Sources enter by the interface that holds them. The ingress-scoped policy
     # and the zone policy of that gateway interface judge them. In a context
     # without an owning device, the device of that interface is the device of
     # the source state.
-    attachments = _source_attachments(network, request, af) if request.source_context is None else None
+    attachments = _source_attachments(network, request, af, graph) if request.source_context is None else None
     attached: dict[str, tuple[tuple[int, int, int], ...]] = (
         dict(attachments)
         if attachments is not None
@@ -1589,6 +1706,11 @@ def normalize_network(
             choices = merge_choice_assignments(choices, pre.choices)
             nodes.extend(pre.nodes)
             pre_keys[context_uid, ingress] = pre.entry
+    redirect_targets = {
+        address: pre_keys[str(owner.context_uid), owner.uid]
+        for address, owner in redirect_owners.items()
+        if (str(owner.context_uid), owner.uid) in pre_keys
+    }
     tunnel_targets = _tunnel_targets(
         graph,
         network,
@@ -1859,7 +1981,32 @@ def normalize_network(
         # holds no such destination, or to a route of the other family, is
         # left out. A gap of the whole context counts (an unread table, a run
         # that did not settle). With `scope` None, every gap counts.
-        reasons = tuple(dict.fromkeys(network.incomplete(context_uid, scope)))
+        #
+        # The gaps of `Network.unobserved` leave the state complete. The model
+        # follows the computed routes of the context. A destination that no
+        # computed route and no address of the device holds ends at an unknown
+        # terminal.
+        unobserved = tuple(dict.fromkeys(network.unobserved(context_uid, scope)))
+        reasons = tuple(
+            reason
+            for reason in dict.fromkeys(network.incomplete(context_uid, scope))
+            if reason not in unobserved
+        )
+        if unobserved:
+            covered = tuple(
+                Atom(
+                    "destination_address", "range", int(prefix.network_address), int(prefix.broadcast_address)
+                )
+                for prefix in longest.parsed
+                if prefix.version == af
+            )
+            unrouted_key = StateKey(f"{ROUTE_NOT_OBSERVED}{key.location}", key.context)
+            nodes.append(
+                NodeSpec(unrouted_key, terminal="unknown", complete=False, incomplete_reasons=unobserved)
+            )
+            edges.append(
+                EdgeSpec(f"unrouted:{context_uid}", unrouted_key, Not(AnyOf((*covered, *held.terms))))
+            )
         incomplete = bool(reasons) or not choices_complete
         node_evidence = (
             refs_for_context(evidence, device_uid, frozenset({"interfaces", "routes", "access", "nat"}))
@@ -1906,6 +2053,7 @@ def normalize_network(
                     entry_key,
                     sources=attachments[context],
                     destinations=member.addresses,
+                    redirect_targets=redirect_targets,
                 )
                 nodes.extend(attached_aci.nodes)
                 entry_specs.append(
@@ -1947,7 +2095,12 @@ def normalize_network(
                 or source_key
             )
         aci = expand_aci_contracts(
-            graph, source_key.context, source_key, sources=request.sources, destinations=member.addresses
+            graph,
+            source_key.context,
+            source_key,
+            sources=request.sources,
+            destinations=member.addresses,
+            redirect_targets=redirect_targets,
         )
         nodes.extend(aci.nodes)
         entry_specs.append(
@@ -2264,6 +2417,22 @@ def normalize_reply_network(
         if node.key.stage in {"dnat", "pbr"}:
             for target in dict.fromkeys(edge.target for edge in node.edges):
                 feeding[target].append(node.key)
+
+    def entered(routing: StateKey) -> StateKey:
+        """The first state of the DNAT and PBR gates before a routing state."""
+        entry = routing
+        while True:
+            predecessors = [key for key in feeding.get(entry, ()) if key.context == routing.context]
+            if len(predecessors) != 1:
+                return entry
+            entry = predecessors[0]
+
+    redirect_targets: dict[str, StateKey] = {}
+    for address, owner in _aci_redirect_owners(graph, _Interfaces(network)).items():
+        owner_context = str(owner.context_uid)
+        owner_state = by_location.get((owner_context, f"routing:{owner_context}:ingress:{owner.uid}"))
+        if owner_state is not None:
+            redirect_targets[address] = entered(owner_state)
     entries: list[EntrySpec] = []
     for terminal in entry_states:
         ingress = reply_ingress(terminal)
@@ -2274,13 +2443,11 @@ def normalize_reply_network(
             nodes[unknown] = NodeSpec(unknown, terminal="unknown", complete=False)
             entries.append(EntrySpec(unknown, Constant(True)))
             continue
-        entry = routing
-        while True:
-            predecessors = [key for key in feeding.get(entry, ()) if key.context == routing.context]
-            if len(predecessors) != 1:
-                break
-            entry = predecessors[0]
-        entries.append(EntrySpec(entry, Constant(True)))
+        # The reply of a pair whose contract has a service graph goes to the
+        # redirect destination of the provider connector.
+        redirected = expand_aci_reply_redirects(graph, routing.context, entered(routing), redirect_targets)
+        nodes.update({node.key: node for node in redirected.nodes})
+        entries.append(EntrySpec(redirected.entry, Constant(True)))
     if masquerading:
         _picked_port_replies(nodes, entries, masquerading)
     return ModelInput(

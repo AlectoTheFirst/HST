@@ -9,6 +9,9 @@ import {
   groupText,
   itemText,
   keepFiltered,
+  labelsOf,
+  nearestRoots,
+  propertiesOf,
   reveal,
   revealNode,
   rootsOf,
@@ -46,6 +49,27 @@ describe("roots", () => {
     );
     expect(roots).toEqual(["d1", "d2"]);
     expect(rowsOfRoot.get("d1")).toEqual([0, 2]);
+  });
+
+  it("makes a row entry of a row whose nodes the view graph lacks, and lists the pending rows of a root", () => {
+    const rows = [
+      RESULT.data[0],
+      { row: ["r9"], nodes: [], dropped: { nodes: ["x9"], relationships: [] } },
+      { row: ["r1", "eth9"], nodes: ["d1"], dropped: { nodes: ["x8"], relationships: ["y8"] } },
+    ];
+    const r = rootsOf(rows, GRAPH);
+    expect(r.top).toEqual([{ kind: "root", id: "d1" }, { kind: "row", index: 1 }]);
+    expect(r.rowsOfRoot.get("d1")).toEqual([0, 2]);
+    expect(r.pending.get("d1")).toEqual([2]);
+    const loaded = rootsOf(rows, GRAPH, { present: new Set([...GRAPH.nodes.map((n) => n.id), "x9", "x8"]), rels: new Set(["y8"]) });
+    expect(loaded.top).toEqual([{ kind: "root", id: "d1" }, { kind: "root", id: "x9" }]);
+    expect(loaded.pending.size).toBe(0);
+  });
+
+  it("keeps the rows of the row filter only", () => {
+    const r = rootsOf(RESULT.data, GRAPH, { keep: new Set([1]) });
+    expect(r.roots).toEqual(["d2"]);
+    expect(r.rowsOfRoot.get("d2")).toEqual([1]);
   });
 
   it("uses the payload nodes when no row has a row node index", () => {
@@ -108,7 +132,7 @@ describe("buildRows", () => {
     ]);
     const load = items.find((i) => i.key === `${IFACE}|load`)!;
     expect(load.kind).toBe("more");
-    expect(itemText(adjacency(GRAPH), load)).toBe("Load 48 more from the snapshot");
+    expect(itemText(adjacency(GRAPH), load)).toBe("Load 47 more from the snapshot");
   });
 
   it("shows the state of a snapshot page load", () => {
@@ -118,7 +142,7 @@ describe("buildRows", () => {
     expect(at({ offset: 100, status: "idle" }).at(-1)!.count).toBe(20);
     expect(at({ offset: 50, status: "loading" }).at(-1)!.kind).toBe("loading");
     const err = at({ offset: 50, status: "error", message: "boom" }).at(-1)!;
-    expect([err.kind, err.message, err.retry]).toEqual(["error", "boom", { kind: "page", uid: "dev:r1", gid: "HAS_INTERFACE:out:Interface" }]);
+    expect([err.kind, err.message, err.retry]).toEqual(["error", "boom", { kind: "page", key: "dev:r1", gid: "HAS_INTERFACE:out:Interface" }]);
   });
 
   it("turns off a page load when the view graph is full", () => {
@@ -133,7 +157,7 @@ describe("buildRows", () => {
     expect(loading.some((i) => i.key === "n:d1|loading")).toBe(true);
     const failed = buildRows(input({ open: new Set(["n:d1"]), detail: () => ({ status: "error", message: "no" }) }));
     const err = failed.find((i) => i.key === "n:d1|error")!;
-    expect(err.retry).toEqual({ kind: "detail", uid: "dev:r1" });
+    expect(err.retry).toEqual({ kind: "detail", key: "dev:r1" });
     // the result groups still show
     expect(failed.filter((i) => i.kind === "group")).toHaveLength(2);
   });
@@ -159,6 +183,50 @@ describe("buildRows", () => {
   });
 });
 
+describe("row items", () => {
+  const rows = [RESULT.data[0], { row: ["r9", ["a", "b"]], nodes: [], dropped: { nodes: ["x9"], relationships: [] } }];
+  const withRows = (over: Partial<TreeInput> = {}) => {
+    const r = rootsOf(rows, GRAPH);
+    return input({
+      roots: r.roots,
+      rowsOfRoot: r.rowsOfRoot,
+      top: r.top,
+      pending: new Map([["d1", [0]]]),
+      rowText: (i) => `row ${i}`,
+      rowLoadable: (i) => i === 1,
+      ...over,
+    });
+  };
+
+  it("shows a row entry among the roots, in row order", () => {
+    const items = buildRows(withRows());
+    expect(items.map((i) => [i.key, i.kind, i.posinset, i.setsize])).toEqual([
+      ["n:d1", "node", 1, 2],
+      ["r:1", "row", 2, 2],
+    ]);
+    expect(items[1].load).toEqual([1]);
+    expect(itemText(adjacency(GRAPH), items[1])).toBe("row 1  (not loaded)");
+  });
+
+  it("adds a Load rows item under a root with pending rows", () => {
+    const items = buildRows(withRows({ open: new Set(["n:d1"]) }));
+    const load = items.find((i) => i.key === "n:d1|rows")!;
+    expect([load.kind, load.more, load.load, load.parent]).toEqual(["more", "rows", [0], "n:d1"]);
+    expect(itemText(adjacency(GRAPH), load)).toBe("Load 1 row");
+  });
+
+  it("shows the state of a row load and turns it off at the row cap", () => {
+    const loading = buildRows(withRows({ rowLoad: (k) => (k === "r:1" ? { status: "loading" } : undefined) }));
+    expect(itemText(adjacency(GRAPH), loading[1])).toBe("row 1  (Loading)");
+    const failed = buildRows(withRows({ rowLoad: () => ({ status: "error", message: "Not in the current snapshot" }) }));
+    expect(failed[1].status).toBe("error");
+    expect(itemText(adjacency(GRAPH), failed[1])).toBe("row 1  (Not in the current snapshot)");
+    const full = buildRows(withRows({ rowsFull: true, open: new Set(["n:d1"]) }));
+    expect(full.find((i) => i.key === "r:1")!.disabled).toBe(true);
+    expect(itemText(adjacency(GRAPH), full.find((i) => i.key === "n:d1|rows")!)).toBe("Node limit reached");
+  });
+});
+
 describe("summary", () => {
   it("shows up to 3 key properties of the primary label", () => {
     expect(summary(NODES.d1)).toBe("Juniper, MX204, router");
@@ -181,9 +249,49 @@ describe("filterTree", () => {
     expect(keys(input(), f.open, f.onPath)).toContain(target);
   });
 
-  it("searches 3 node levels under each root only", () => {
-    expect(filterTree(input(), "10.0.0.0/31").matches.size).toBeGreaterThan(0);
-    expect(filterTree(input(), "10.0.0.0/31", 2).matches.size).toBe(0);
+  it("finds a node at any depth, once, from the nearest root", () => {
+    const f = filterTree(input(), "10.0.0.0/31");
+    expect([...f.matches]).toEqual([`${IFACE}|n:i1|g:HAS_IP:out:IpAddress|n:a1|g:IN:out:Prefix|n:p1`]);
+    // a chain of 8 relationships under one root
+    const chain = {
+      nodes: Array.from({ length: 9 }, (_, i) => ({ id: `c${i}`, labels: ["Interface"], properties: { name: `c${i}` } })),
+      relationships: Array.from({ length: 8 }, (_, i) => ({ id: `cr${i}`, type: "HAS_SUB", start: `c${i}`, end: `c${i + 1}`, properties: {} })),
+      truncated: false,
+    };
+    const deep = filterTree(input({}, chain, [{ row: [], nodes: ["c0"] }]), "c8");
+    expect(deep.matches.size).toBe(1);
+    expect([...deep.matches][0].split("|n:")).toHaveLength(9);
+  });
+
+  it("keeps the branches to the nodes of the chosen types", () => {
+    const f = filterTree(input(), { types: new Set(["IpAddress"]) });
+    expect([...f.matches].map((k) => k.split("|").pop())).toEqual(["n:a1", "n:a2"]);
+    expect(filterTree(input(), { text: "10.0.0.2", types: new Set(["Prefix"]) }).matches.size).toBe(0);
+  });
+
+  it("matches a property value as text without case, and a list on any item", () => {
+    const g = {
+      ...GRAPH,
+      nodes: GRAPH.nodes.map((n) => (n.id === "i2" ? { ...n, properties: { ...n.properties, state: "Down", tags: ["core", "edge"] } } : n)),
+    };
+    const at = (f: Parameters<typeof filterTree>[1]) => [...filterTree(input({}, g), f).matches].map((k) => k.split("|").pop());
+    expect(at({ property: "state", value: "down" })).toEqual(["n:i2"]);
+    expect(at({ property: "state", value: "dow" })).toEqual([]);
+    expect(at({ property: "tags", value: "edge" })).toEqual(["n:i2"]);
+    expect(at({ property: "mtu" })).toEqual(["n:i1"]);
+  });
+
+  it("lists the labels and the property names of the view graph", () => {
+    const adj = adjacency(GRAPH);
+    expect(labelsOf(adj)).toEqual(["Device", "Interface", "IpAddress", "Prefix", "Site"]);
+    expect(propertiesOf(adj, new Set(["Site"]))).toEqual(["code", "name", "uid"]);
+  });
+
+  it("takes the nearest root of each node, the first root in row order on a tie", () => {
+    const near = nearestRoots(adjacency(GRAPH), ["d1", "d2"]);
+    expect(near.get("s1")!.root).toBe("d1");
+    expect(near.get("a2")!.root).toBe("d2");
+    expect(near.get("p1")!.root).toBe("d1");
   });
 
   it("matches without case and ignores an empty filter", () => {
@@ -265,6 +373,17 @@ describe("reveal", () => {
 });
 
 describe("size", () => {
+  it("filters 2,000 loaded nodes in under 50 ms", () => {
+    const g = hub(1999);
+    const inp = input({}, g, [{ row: [], nodes: ["h"] }]);
+    filterTree(inp, "eth"); // warm up
+    const t0 = performance.now();
+    const f = filterTree(inp, "eth");
+    const ms = performance.now() - t0;
+    expect(f.matches.size).toBe(1999);
+    expect(ms).toBeLessThan(50);
+  });
+
   it("builds 2,000 visible items in under 50 ms", () => {
     const g = hub(1999);
     const group = "n:h|g:HAS_INTERFACE:out:Interface";

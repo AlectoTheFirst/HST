@@ -4,7 +4,7 @@
    "answers_sha": "82b94d81980deda2b6c80a1275ed04e4422131dbfb33f2e06e54ab24b405ec6e",
    "base_payload_sha": "cbb5028b1cea3c03ae9327afc32741962dcf37dd2b464c11b3a40b4b91d68db3",
    "base_peak_bytes": null,
-   "normalize": "0348a455b7e950fb2d345a93d22cd00300ee082d3981b07c1f56c957b83a4e51",
+   "normalize": "db6180b8b10bde658f29bfe0ecb0788fba47c04ed93fd5eec7422c2779c292c4",
    "obs_sha": "3a4c50edce3bd269b6b98438c549438c57a8883ac3cbd366bc42141e4d4c0918",
    "parquet": {
     "bgp_session_routes": [
@@ -285,7 +285,7 @@
    "answers_sha": "d30ab854cee6ad3319b21a283e36de28ff335868e7d5f76d19aeb913dba918cf",
    "base_payload_sha": "73663a33de8475af96f316f9d0602f73702efd150c56054713e5b48833ddb7cf",
    "base_peak_bytes": null,
-   "normalize": "ed06d1c707944950f5959cdc749dbafd3c74d8e2b6a39b930f86774c3586ed71",
+   "normalize": "630b790442f431ea5c41b970f99b049e30163385e1c57cfc9c66f8702f7be410",
    "obs_sha": "218dd00d545ca72c527be77640894820071ea376f31dce9fa5d2f51dfd961ac7",
    "parquet": {
     "bgp_session_routes": [
@@ -566,7 +566,7 @@
    "answers_sha": "7e8607ca79517c3c39e763ede856207276de5dedcfbe29611425511783294027",
    "base_payload_sha": "96dc3f25e1502120fd1f5975964587741878b00a1d296729da0e3aff152a9ea1",
    "base_peak_bytes": null,
-   "normalize": "8a90278d8fdc4a7a19bfad109a044681930d9a874539505d927695f9373cd9a0",
+   "normalize": "f5e0b1e0221b43b39eaecc18f8b53363ddf20e65c8399cb131afe05a755ddc08",
    "obs_sha": "8004cf39e41eba5d431493594b409ab42e948da4ea5e1945f603387f24fa7d5b",
    "parquet": {
     "bgp_session_routes": [
@@ -847,7 +847,7 @@
    "answers_sha": "5b328fa5f3f6388dfb6dc0d545fe5b6608ee12ad263c558d56f8708b40b4c502",
    "base_payload_sha": "e8c5f33b87abaea2336a9429fc34eb7bb6b9e23c7c22bc50b2793291a6141f25",
    "base_peak_bytes": null,
-   "normalize": "0348a455b7e950fb2d345a93d22cd00300ee082d3981b07c1f56c957b83a4e51",
+   "normalize": "db6180b8b10bde658f29bfe0ecb0788fba47c04ed93fd5eec7422c2779c292c4",
    "obs_sha": "3a4c50edce3bd269b6b98438c549438c57a8883ac3cbd366bc42141e4d4c0918",
    "parquet": {
     "bgp_session_routes": [
@@ -1128,7 +1128,7 @@
    "answers_sha": "2eac812c24b5713cef01c4334ff4d152e8bc389ae2760a4230be1e18dd480dcf",
    "base_payload_sha": "7534f5f6efcd1a81e2b5107b02a288f5a9a5a25583d17df6d1cb21c6954ddc74",
    "base_peak_bytes": null,
-   "normalize": "0348a455b7e950fb2d345a93d22cd00300ee082d3981b07c1f56c957b83a4e51",
+   "normalize": "db6180b8b10bde658f29bfe0ecb0788fba47c04ed93fd5eec7422c2779c292c4",
    "obs_sha": "3a4c50edce3bd269b6b98438c549438c57a8883ac3cbd366bc42141e4d4c0918",
    "parquet": {
     "bgp_session_routes": [
@@ -1409,7 +1409,7 @@
    "answers_sha": "f8364a0d53e4b417990ba4c32f2e57e7264cf04649ad98bd4b7f25cdc6c26753",
    "base_payload_sha": "440e29fc00da7d0b0cef0814491387c2c12a20990562c6cbaf54fe6cc0e4fe38",
    "base_peak_bytes": null,
-   "normalize": "0348a455b7e950fb2d345a93d22cd00300ee082d3981b07c1f56c957b83a4e51",
+   "normalize": "db6180b8b10bde658f29bfe0ecb0788fba47c04ed93fd5eec7422c2779c292c4",
    "obs_sha": "8224898a59725c51928ad06299790df42857cedb9f51163111e09e0239662f99",
    "parquet": {
     "bgp_session_routes": [
@@ -1690,7 +1690,7 @@
    "answers_sha": "0b0ec778422d62ffcd695ca011e01139a9a67f8b2181848b45042a3b515f7cbf",
    "base_payload_sha": "838b10268e97e1a03a0c08e50f71b837a2ad89213d70256ff0a376758dd3a9d6",
    "base_peak_bytes": 316700376,
-   "normalize": "0f3807640450b78d14656fdbe06b2a767311f8cf41635919a475afe330ab99f8",
+   "normalize": "19e3320e0b0761719542c4612bac3f04d5ac935b2195c404403f3170d93af5f1",
    "obs_sha": "a3bc7bb5c0aecfe2ab025a5e23acb178ecc1202d377bb7271b3db8a5c5e90d7d",
    "parquet": {
     "bgp_session_routes": [
@@ -2015,7 +2015,7 @@
    "answers_sha": "6e68dd4ed51b0c4bb5c5d78c1bc93a937985e819df6134f03d4c30cc58c0b8ab",
    "base_payload_sha": "983add499ca94b7e27aaea1e545e7f1563e5f63c24b474f1f68fc43a196e1b38",
    "base_peak_bytes": 331815925,
-   "normalize": "0f3807640450b78d14656fdbe06b2a767311f8cf41635919a475afe330ab99f8",
+   "normalize": "19e3320e0b0761719542c4612bac3f04d5ac935b2195c404403f3170d93af5f1",
    "obs_sha": "32213f08d2ccef37de990a7474d5c78c93866a312fcfddbb6012efd0e681b130",
    "parquet": {
     "bgp_session_routes": [
@@ -2345,7 +2345,7 @@
    "answers_sha": "bf59e4afd22bc9f9643742cad71260e6335e55865fed80fb6029badea1db3b88",
    "base_payload_sha": "abef31f781c046ae2442a9026009ec155830e23c06b1a7e934a0377dad6c1814",
    "base_peak_bytes": null,
-   "normalize": "558b2abcb94374b3fb7ebc0a692b0836cc4fdb4fcbdc199316819968cb61506e",
+   "normalize": "69c4e052131225d1e5b52f2a878b57abd4724989d1e2677d6e6261b38b97dcab",
    "obs_sha": "943d8e4f113aa4e59181480999f7053f7c06a0c0d47e253ee233103c0b4043d8",
    "parquet": {
     "bgp_session_routes": [
@@ -2639,7 +2639,7 @@
    "answers_sha": "4158ec5e487b230ac6b65315eadf1dbc0ed9a5801166d3b6a86f19067ea7eac6",
    "base_payload_sha": "548ac2297e577583e9f7f4bdae436a2e25d7896914e55664b24c8d3ecca7c92b",
    "base_peak_bytes": null,
-   "normalize": "911fc6167e59dff0804f0f27bc9633a5660de36a193d9a6e91d116bec5aa25e4",
+   "normalize": "76983297e9c4e5faf68cac6b21b132187dfdfeb9cfd31adc3bcb34fe78b4e3ba",
    "obs_sha": "2d0c9cf55a131b7bcedb2ce54fb6cd122b3af5eed1baaf4520c5c0bb0b3e4a52",
    "parquet": {
     "bgp_session_routes": [
@@ -2932,7 +2932,7 @@
    "answers_sha": "9ca2dbde93af767573bc77e7a9a9ae53a871a160c9419c9098243897c4b0ef78",
    "base_payload_sha": "d737bfd6aa40b73380e606c570a3e02447ae2dbbcd377cb9b204825ed02a78f9",
    "base_peak_bytes": null,
-   "normalize": "d593a95dc4d45178df66b1281d4891fbeefffc7f5e33e97e510643f00bc6c2d6",
+   "normalize": "686374416c140df425743416a9f04a3f819e7b3cc00269bcf2c6032d07438f65",
    "obs_sha": "42d1821a087ee9cd701d7df6ae9e64739c6dc837cf23eea28dfdbede034a7eb1",
    "parquet": {
     "bgp_session_routes": [
@@ -3226,7 +3226,7 @@
    "answers_sha": "d94a5512ed990477dd0ea26f1ba81f7616eb2c5431136971f0e7aa030dc10307",
    "base_payload_sha": "3bb1804915f5cc504b9ae7e987b29f3069a25c27936e61a950e6c11b03a30165",
    "base_peak_bytes": null,
-   "normalize": "558b2abcb94374b3fb7ebc0a692b0836cc4fdb4fcbdc199316819968cb61506e",
+   "normalize": "69c4e052131225d1e5b52f2a878b57abd4724989d1e2677d6e6261b38b97dcab",
    "obs_sha": "943d8e4f113aa4e59181480999f7053f7c06a0c0d47e253ee233103c0b4043d8",
    "parquet": {
     "bgp_session_routes": [
@@ -3520,7 +3520,7 @@
    "answers_sha": "7afedaaa5e4c555ccf8ad8c74575245298900abcbeb514a8d19d2687df79a1cf",
    "base_payload_sha": "462ebb239fdbe230339ef931f51d4d788e38f3e19a57e69bdc603670fb85a2a6",
    "base_peak_bytes": null,
-   "normalize": "558b2abcb94374b3fb7ebc0a692b0836cc4fdb4fcbdc199316819968cb61506e",
+   "normalize": "69c4e052131225d1e5b52f2a878b57abd4724989d1e2677d6e6261b38b97dcab",
    "obs_sha": "943d8e4f113aa4e59181480999f7053f7c06a0c0d47e253ee233103c0b4043d8",
    "parquet": {
     "bgp_session_routes": [
@@ -3814,7 +3814,7 @@
    "answers_sha": "632e650acbd838e31f304593d64fca2b9bef4c454007878541b5a359e5274248",
    "base_payload_sha": "e09b946ca9ecf4d93cc1ae8c4d862bfe49652265e7e1e2b1d151a67ff4e580fd",
    "base_peak_bytes": null,
-   "normalize": "29bf706c7d347910191425c38f11dd24e2ae8005731d14b2f129348a7cbc5c65",
+   "normalize": "f87f865483a0675af3c679626f2df2cf2fbf43ef2f2344a2c06c16479be8c1dd",
    "obs_sha": "c6803452b348d4dd9a359a1268b315a6b0640246973b5595a86839a9aa6b2780",
    "parquet": {
     "bgp_session_routes": [

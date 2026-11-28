@@ -428,6 +428,28 @@ RAW["fvRsCons"] = [
 ]
 RAW["l3extOut"] = [_mo("l3extOut", dn="uni/tn-prod/out-wan", name="wan")]
 RAW["l3extInstP"] = [_mo("l3extInstP", dn="uni/tn-prod/out-wan/instP-internet", name="internet")]
+RAW["l3extRsEctx"] = [_mo("l3extRsEctx", dn="uni/tn-prod/out-wan/rsectx", tDn="uni/tn-prod/ctx-prod-vrf")]
+RAW["l3extSubnet"] = [
+    _mo(
+        "l3extSubnet",
+        dn="uni/tn-prod/out-wan/instP-internet/extsubnet-[198.51.100.0/24]",
+        ip="198.51.100.0/24",
+        scope="import-security",
+    ),
+    _mo(
+        "l3extSubnet",
+        dn="uni/tn-prod/out-wan/instP-internet/extsubnet-[203.0.113.0/24]",
+        ip="203.0.113.0/24",
+        scope="export-rtctrl",
+    ),
+]
+RAW["fvRsCons"].append(
+    _mo(
+        "fvRsCons",
+        dn="uni/tn-prod/out-wan/instP-internet/rscons-web-to-be",
+        tDn="uni/tn-prod/brc-web-to-be",
+    )
+)
 # vzSubj returns subjects of every contract flavor, including out-of-band
 # contracts (vzOOBBrCP) that the collector does not fetch.
 RAW["vzSubj"].append(_mo("vzSubj", dn="uni/tn-common/oobbrc-default/subj-default", name="default"))
@@ -491,6 +513,24 @@ def test_l3out_hierarchy():
     assert ("PART_OF", out, t) in rels and ("PART_OF", ext, out) in rels
 
 
+def test_an_external_epg_has_its_vrf_its_security_subnets_and_its_contracts():
+    batch = _norm()
+    from hst.core import uid as uidmod
+
+    out = uidmod.aci("fab1", "uni/tn-prod/out-wan")
+    ext = uidmod.aci("fab1", "uni/tn-prod/out-wan/instP-internet")
+    rels = {(r.rel_type, r.start_label, r.start_uid, r.end_label, r.end_uid) for r in batch.rels}
+    assert ("IN_VRF", "L3Out", out, "VrfInstance", uidmod.aci("fab1", "uni/tn-prod/ctx-prod-vrf")) in rels
+    matched = {end for kind, _label, start, _end_label, end in rels if kind == "MATCHES" and start == ext}
+    # the subnet with the scope export-rtctrl classifies no packet
+    assert matched == {uidmod.aci("fab1", "uni/tn-prod/out-wan/instP-internet/extsubnet-[198.51.100.0/24]")}
+    (prefix,) = [n for n in batch.nodes if n.uid in matched]
+    assert (prefix.label, prefix.props["cidr"]) == ("Prefix", "198.51.100.0/24")
+    contract = uidmod.aci("fab1", "uni/tn-prod/brc-web-to-be")
+    assert ("CONSUMES", "ExtEpg", ext, "Contract", contract) in rels
+    assert not [r for r in rels if r[0] == "CONSUMES" and r[1] == "Epg" and r[2] == ext]
+
+
 RAW["vnsAbsGraph"] = [_mo("vnsAbsGraph", dn="uni/tn-prod/AbsGraph-fw-insert", name="fw-insert")]
 RAW["vnsGraphInst"] = [
     _mo(
@@ -550,6 +590,22 @@ RAW["vzRsSubjGraphAtt"] = [
         tDn="uni/tn-prod/AbsGraph-fw-insert",
     )
 ]
+RAW["vnsAbsNode"] = [_mo("vnsAbsNode", dn="uni/tn-prod/AbsGraph-fw-insert/AbsNode-FW", name="FW")]
+_LDEV = "uni/tn-prod/ldevCtx-c-web-to-be-g-fw-insert-n-FW"
+RAW["vnsLDevCtx"] = [
+    _mo("vnsLDevCtx", dn=_LDEV, ctrctNameOrLbl="web-to-be", graphNameOrLbl="fw-insert", nodeNameOrLbl="FW")
+]
+RAW["vnsLIfCtx"] = [
+    _mo("vnsLIfCtx", dn=f"{_LDEV}/lIfCtx-c-consumer", connNameOrLbl="consumer"),
+    _mo("vnsLIfCtx", dn=f"{_LDEV}/lIfCtx-c-provider", connNameOrLbl="provider"),
+]
+RAW["vnsRsLIfCtxToSvcRedirectPol"] = [
+    _mo(
+        "vnsRsLIfCtxToSvcRedirectPol",
+        dn=f"{_LDEV}/lIfCtx-c-consumer/rsLIfCtxToSvcRedirectPol",
+        tDn="uni/tn-prod/svcCont/svcRedirectPol-to-fw",
+    )
+]
 RAW["fvRsDomAtt"] = [
     _mo(
         "fvRsDomAtt",
@@ -579,6 +635,77 @@ def test_pbr_and_service_graph():
     dest = next(n for n in batch.nodes if n.label == "PbrDest")
     assert dest.props["ip"] == "10.1.9.1"
     assert ("HAS_DEST", pol.uid, dest.uid) in rels
+
+
+def _redirects(batch):
+    return {
+        (r.start_uid, r.end_uid, r.key["graph"], r.key["node"], r.key["connector"])
+        for r in batch.rels
+        if r.rel_type == "REDIRECTS_VIA"
+    }
+
+
+def test_a_graph_node_is_a_service_node_of_its_template():
+    batch = _norm()
+    from hst.core import uid as uidmod
+
+    tmpl = uidmod.aci("fab1", "uni/tn-prod/AbsGraph-fw-insert")
+    node = next(n for n in batch.nodes if n.label == "ServiceNode")
+    assert node.props["name"] == "FW"
+    assert ("HAS_NODE", tmpl, node.uid) in {(r.rel_type, r.start_uid, r.end_uid) for r in batch.rels}
+
+
+def test_a_device_selection_policy_binds_the_redirect_policy_of_a_connector_to_its_contract():
+    from hst.core import uid as uidmod
+
+    contract = uidmod.aci("fab1", "uni/tn-prod/brc-web-to-be")
+    policy = uidmod.aci("fab1", "uni/tn-prod/svcCont/svcRedirectPol-to-fw")
+    tmpl = uidmod.aci("fab1", "uni/tn-prod/AbsGraph-fw-insert")
+    # the provider connector has no redirect policy
+    assert _redirects(_norm()) == {(contract, policy, tmpl, "FW", "consumer")}
+
+
+def test_a_device_selection_policy_with_the_name_any_matches_each_contract_that_applies_the_graph():
+    from hst.core import uid as uidmod
+
+    raw = dict(RAW)
+    raw["vnsLDevCtx"] = [
+        _mo("vnsLDevCtx", dn=_LDEV, ctrctNameOrLbl="any", graphNameOrLbl="any", nodeNameOrLbl="any")
+    ]
+    contract = uidmod.aci("fab1", "uni/tn-prod/brc-web-to-be")
+    policy = uidmod.aci("fab1", "uni/tn-prod/svcCont/svcRedirectPol-to-fw")
+    tmpl = uidmod.aci("fab1", "uni/tn-prod/AbsGraph-fw-insert")
+    assert _redirects(_norm(raw)) == {(contract, policy, tmpl, "any", "consumer")}
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"ctrctNameOrLbl": "other", "graphNameOrLbl": "fw-insert", "nodeNameOrLbl": "FW"},
+        {"ctrctNameOrLbl": "web-to-be", "graphNameOrLbl": "other", "nodeNameOrLbl": "FW"},
+    ],
+)
+def test_a_device_selection_policy_of_another_contract_or_graph_binds_no_redirect_policy(attrs):
+    raw = dict(RAW)
+    raw["vnsLDevCtx"] = [_mo("vnsLDevCtx", dn=_LDEV, **attrs)]
+    assert _redirects(_norm(raw)) == set()
+
+
+def test_a_device_selection_policy_of_another_tenant_binds_no_redirect_policy():
+    raw = dict(RAW)
+    other = _LDEV.replace("tn-prod", "tn-other")
+    raw["vnsLDevCtx"] = [
+        _mo("vnsLDevCtx", dn=other, ctrctNameOrLbl="any", graphNameOrLbl="any", nodeNameOrLbl="any")
+    ]
+    raw["vnsLIfCtx"] = [_mo("vnsLIfCtx", dn=f"{other}/lIfCtx-c-consumer", connNameOrLbl="consumer")]
+    raw["vnsRsLIfCtxToSvcRedirectPol"] = [
+        _mo(
+            "vnsRsLIfCtxToSvcRedirectPol",
+            dn=f"{other}/lIfCtx-c-consumer/rsLIfCtxToSvcRedirectPol",
+            tDn="uni/tn-prod/svcCont/svcRedirectPol-to-fw",
+        )
+    ]
+    assert _redirects(_norm(raw)) == set()
 
 
 def test_endpoints_and_bindings():

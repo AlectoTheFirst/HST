@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import re
 import threading
 from collections import Counter
+from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 from hst.app.auth import require_permission
 from hst.app.routes.endpoints import pinned_run
@@ -374,6 +377,29 @@ def search(
 _session = dbmod.session  # Tests replace this name.
 
 
+@contextlib.contextmanager
+def named_snap(request: Request, named: str | None) -> Iterator[Any]:
+    """The `$snap` binding of the run `named`, or of the current run when
+    `named` is None. The block holds a reader lease on the run. A run id that is
+    not digits is a 400, and a run whose graph is gone is a 404."""
+    settings = request.app.state.settings
+    with _session(settings) as s:
+        resolved = snapshotmod.resolve(s, settings, pinned_run(s, named, None))
+        with reading(request, s, resolved):
+            yield snapshotmod.snap_param(resolved.cts)
+
+
+@contextlib.contextmanager
+def _snap_of(request: Request, snapshot: str | None) -> Iterator[Any]:
+    """The `$snap` binding of the run `snapshot` through `named_snap`, or of the
+    current snapshot when `snapshot` is None or empty."""
+    if snapshot:
+        with named_snap(request, snapshot) as snap:
+            yield snap
+    else:
+        yield _snap(request)
+
+
 def _typed_search(
     request: Request,
     text: str,
@@ -533,11 +559,18 @@ def route_search(
 
 
 @router.get("/node")
-def node(request: Request, uid: str = Query(min_length=1, max_length=512)) -> dict[str, Any]:
+def node(
+    request: Request, uid: str = Query(min_length=1, max_length=512), snapshot: str | None = None
+) -> dict[str, Any]:
     """One node, and its relationships grouped by type, direction and the label
-    at the other end, with a count for each group."""
-    snap = _snap(request)
-    params = {"snap": snap, "uid": uid}
+    at the other end, with a count for each group. The node is read in the run
+    `snapshot`, or in the current snapshot."""
+    with _snap_of(request, snapshot) as snap:
+        return _node(request, {"snap": snap, "uid": uid})
+
+
+def _node(request: Request, params: dict[str, Any]) -> dict[str, Any]:
+    uid, snap = params["uid"], params["snap"]
     table = _run(
         request,
         f"{_by_uid('uid')}RETURN n AS _n LIMIT 1",
@@ -554,7 +587,7 @@ def node(request: Request, uid: str = Query(min_length=1, max_length=512)) -> di
             f"MATCH (n)-[r]-(m) WHERE r._retired_at IS NULL AND {_at_run('m')} "
             "WITH type(r) AS type, CASE WHEN startNode(r) = n THEN 'out' ELSE 'in' END AS direction, "
             f"{_primary('m')} AS label "
-            "RETURN type, direction, label, count(*) AS count ORDER BY count DESC, type LIMIT 200",
+            "RETURN type, direction, label, count(DISTINCT m) AS count ORDER BY count DESC, type LIMIT 200",
             params,
         )
     )
@@ -570,21 +603,33 @@ def neighbors(
     label: str | None = None,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
+    snapshot: str | None = None,
 ) -> dict[str, Any]:
     """One page of the neighbors in one relationship group, with the matched
-    nodes and relationships as a graph payload for the canvas."""
+    nodes and relationships as a graph payload for the canvas. The page is read
+    in the run `snapshot`, or in the current snapshot."""
     rel = _rel_type(rel_type)
     other = _label(label)
-    snap = _snap(request)
+    with _snap_of(request, snapshot) as snap:
+        return _neighbors(
+            request, rel, other, direction, {"snap": snap, "uid": uid, "offset": offset, "limit": limit}
+        )
+
+
+def _neighbors(
+    request: Request, rel: str, other: str | None, direction: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    offset, limit = params["offset"], params["limit"]
     pattern = f"(n)-[r:`{rel}`]->(m)" if direction == "out" else f"(n)<-[r:`{rel}`]-(m)"
     only = f" AND m:`{other}`" if other else ""
     where = f"{_by_uid('uid')}MATCH {pattern} WHERE r._retired_at IS NULL AND {_at_run('m')}{only} "
-    params = {"snap": snap, "uid": uid, "offset": offset, "limit": limit}
-    total = _rows(_run(request, where + "RETURN count(m) AS total", params))[0]["total"]
+    total = _rows(_run(request, where + "RETURN count(DISTINCT m) AS total", params))[0]["total"]
+    # One row per neighbor node, the unit of the /node group counts.
     table = _run(
         request,
-        where + f"WITH n, r, m, {_name('m')} AS name ORDER BY name SKIP $offset LIMIT $limit "
-        f"RETURN m.uid AS uid, {_primary('m')} AS label, name, n AS _n, r AS _r, m AS _m",
+        where + "WITH n, m, collect(r) AS rs "
+        f"WITH n, m, rs, {_name('m')} AS name ORDER BY name, m.uid SKIP $offset LIMIT $limit "
+        f"RETURN m.uid AS uid, {_primary('m')} AS label, name, n AS _n, rs AS _r, m AS _m",
         params,
         graph=True,
     )
@@ -595,6 +640,55 @@ def neighbors(
         "items": _rows(table),
         "graph": table.get("graph"),
     }
+
+
+# --- elements by element id -----------------------------------------------------------------
+
+# The nodes plus 2 end nodes per relationship of one request. It keeps the answer
+# under MAX_GRAPH_NODES of the graph payload.
+MAX_ELEMENT_WEIGHT = 300
+
+ElementId = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class ElementsBody(BaseModel):
+    nodes: list[ElementId] = Field(default_factory=list, max_length=MAX_ELEMENT_WEIGHT)
+    relationships: list[ElementId] = Field(default_factory=list, max_length=MAX_ELEMENT_WEIGHT // 2)
+    # The run id to read. The current snapshot is read when it is left out.
+    snapshot: str | None = None
+
+
+@router.post("/elements")
+def elements(request: Request, body: ElementsBody) -> dict[str, Any]:
+    """The nodes and the relationships of the snapshot with the given element
+    ids, as a graph payload. The snapshot is the run `snapshot`, or else the
+    current snapshot. A relationship comes with its 2 end nodes.
+    An id that the snapshot does not hold is left out. The client sends the
+    `dropped` ids of a query row."""
+    if len(body.nodes) + 2 * len(body.relationships) > MAX_ELEMENT_WEIGHT:
+        raise HTTPException(422, detail=f"the nodes plus 2 per relationship exceed {MAX_ELEMENT_WEIGHT}")
+    empty = {"nodes": [], "relationships": [], "truncated": False}
+    if not body.nodes and not body.relationships:
+        return {"graph": empty}
+    with _snap_of(request, body.snapshot) as snap:
+        table = _elements(request, {"snap": snap, "nodes": body.nodes, "rels": body.relationships})
+    return {"graph": table.get("graph") or empty}
+
+
+def _elements(request: Request, params: dict[str, Any]) -> dict[str, Any]:
+    return _run(
+        request,
+        # Each branch has a run node or a runless :Meta node as its anchor.
+        f"MATCH (n:Obj) WHERE elementId(n) IN $nodes AND {_pinned('n')} RETURN n AS _e "
+        "UNION ALL MATCH (n:Obj:Meta) WHERE elementId(n) IN $nodes "
+        "AND n.collection_ts IS NULL AND NOT n:Retired RETURN n AS _e "
+        "UNION ALL MATCH (a:Obj)-[r]->(b) WHERE elementId(r) IN $rels AND r._retired_at IS NULL "
+        f"AND {_pinned('a')} AND {_at_run('b')} RETURN r AS _e "
+        "UNION ALL MATCH (a:Obj:Meta)-[r]->(b) WHERE elementId(r) IN $rels AND r._retired_at IS NULL "
+        f"AND a.collection_ts IS NULL AND NOT a:Retired AND {_at_run('b')} RETURN r AS _e",
+        params,
+        graph=True,
+    )
 
 
 # --- values, for pickers --------------------------------------------------------------------

@@ -62,6 +62,15 @@ _LINK_SPEED_SCRIPT = (
     "done"
 )
 
+# One `<ifname> <mtu>` line per interface with IPv6. A read failure becomes `unknown`.
+_IPV6_MTU_SCRIPT = (
+    "for f in /proc/sys/net/ipv6/conf/*/mtu; do "
+    'n=$(basename "$(dirname "$f")"); '
+    'v=$(cat "$f" 2>/dev/null || echo unknown); '
+    'echo "$n $v"; '
+    "done"
+)
+
 # The read commands. Evidence collection guidance uses the same commands.
 READ_COMMANDS = {
     "config": "show configuration json",
@@ -71,6 +80,7 @@ READ_COMMANDS = {
     "routes": f'{_IP_PATH} vtysh -c "show ip route vrf all json"',
     "routes6": f'{_IP_PATH} vtysh -c "show ipv6 route vrf all json"',
     "link_speeds": f"{_IP_PATH} sh -c '{_LINK_SPEED_SCRIPT}'",
+    "ipv6_mtu": f"{_IP_PATH} sh -c '{_IPV6_MTU_SCRIPT}'",
     # `neigh` holds the ARP and IPv6 neighbor tables of every interface.
     "neigh": f"{_IP_PATH} ip -j neigh show",
 }
@@ -1271,6 +1281,23 @@ def _parse_link_speeds(raw_value: Any) -> list[tuple[str, int | None, str | None
     return rows
 
 
+def _parse_ipv6_mtus(raw_value: Any) -> dict[str, int | None]:
+    """Map each interface of the `<ifname> <mtu>` lines to its IPv6 MTU.
+
+    The entries `all`, `default` and `*` are skipped. A value that is not a
+    positive integer gives None."""
+    if not isinstance(raw_value, str):
+        return {}
+    mtus: dict[str, int | None] = {}
+    for line in raw_value.splitlines():
+        parts = line.split()
+        if not parts or parts[0] in ("all", "default", "*"):
+            continue
+        value = parts[1] if len(parts) > 1 else ""
+        mtus[parts[0]] = int(value) if value.isdigit() and int(value) > 0 else None
+    return mtus
+
+
 def _vyos_configured_speed_mbps(value: Any) -> int | None:
     """Return the fixed speed in Mbit/s of `interfaces ethernet <if> speed`.
 
@@ -1846,6 +1873,45 @@ def _emit_port_frame_ceiling(
     )
 
 
+def _emit_ipv6_protocol_mtu(
+    b: GraphBuilder,
+    dev: str,
+    source: str,
+    name: str,
+    subject: str,
+    value: int | None,
+    context: dict[str, Any],
+    *,
+    failed: bool,
+) -> None:
+    """The IPv6 MTU of the kernel (`/proc/sys/net/ipv6/conf/<if>/mtu`) caps the
+    IPv6 packets that the interface sends."""
+    known = value is not None and not failed
+    emit_observation(
+        b,
+        "Interface",
+        observation_from_raw(
+            subject_uid=subject,
+            source=f"vyos:{source}",
+            source_target=dev,
+            source_field=f"ipv6_mtu.ifname={name}",
+            raw_value=value,
+            profile_id="ip_packet",
+            metric="ipv6_mtu_bytes",
+            direction="tx",
+            bound_kind="ceiling",
+            enforcement="l3",
+            enforcement_key="ipv6_protocol",
+            assertion_kind="operational",
+            resolution_state="explicit" if known else "unknown",
+            collector_version=MTU_NORMALIZATION_VERSION,
+            raw_evidence_ref=f"ipv6_mtu.ifname={name}",
+            selector_json=canonical_json(context),
+            gaps=[] if known else ["MTU_NOT_CAPTURED"],
+        ),
+    )
+
+
 def _mtu_stage(
     b: GraphBuilder,
     raw: dict[str, Any],
@@ -1881,6 +1947,11 @@ def _mtu_stage(
         if isinstance(name, str):
             rows.setdefault(name, []).append(row)
     outcomes = effective_outcomes(raw, {})
+    # A payload without the `ipv6_mtu` read has no IPv6 protocol MTU rows.
+    ipv6_read = "ipv6_mtu" in raw
+    ipv6_state = outcomes.get("ipv6_mtu")
+    ipv6_failed = (ipv6_state is not None and ipv6_state.status != "ok") or bool(raw.get("ipv6_mtu_error"))
+    ipv6_mtus = _parse_ipv6_mtus(raw.get("ipv6_mtu"))
 
     def reference(value: Any) -> str | None:
         return if_uids.get(value) if isinstance(value, str) else None
@@ -1987,33 +2058,26 @@ def _mtu_stage(
                     gaps=gaps,
                 )
                 emit_observation(b, "Interface", obs)
-            # No read establishes the IPv6 protocol limit.
-            if assertion == "operational":
-                emit_observation(
-                    b,
-                    "Interface",
-                    observation_from_raw(
-                        subject_uid=subject,
-                        source=f"vyos:{source}",
-                        source_target=dev,
-                        source_field="ipv6_protocol_mtu:not_captured",
-                        raw_value=None,
-                        metric="ipv6_mtu_bytes",
-                        direction="tx",
-                        bound_kind="ceiling",
-                        enforcement="l3",
-                        enforcement_key="ipv6_protocol",
-                        assertion_kind="operational",
-                        collector_version=MTU_NORMALIZATION_VERSION,
-                        selector_json=canonical_json(context),
-                        gaps=["MTU_NOT_CAPTURED"],
-                    ),
-                )
 
         if "mtu" in node:
             emit(node["mtu"], "configured", field, selector)
         if "mtu" in link or conflict or "links" in outcomes or "links_error" in raw:
             emit(link.get("mtu"), "operational", f"links.ifname={name}.mtu", selector, ambiguous=conflict)
+        if ipv6_read and (ipv6_failed or name in ipv6_mtus):
+            _emit_ipv6_protocol_mtu(
+                b,
+                dev,
+                source,
+                name,
+                subject,
+                None if ipv6_failed else ipv6_mtus[name],
+                {
+                    **selector,
+                    "section_outcome": ipv6_state.status if ipv6_state else "legacy_unrecorded",
+                    "command": READ_COMMANDS["ipv6_mtu"],
+                },
+                failed=ipv6_failed,
+            )
 
         if kind == "ethernet":
             links_state = outcomes.get("links")
@@ -2759,6 +2823,9 @@ def section_outcomes(raw: dict[str, Any], rib: _RibRead | None = None) -> dict[s
         add("neigh", rows=len(value) if isinstance(value, list) else 0)
     # A missing key or a failed read yields no rows.
     add("link_speeds", rows=len(_parse_link_speeds(raw.get("link_speeds"))))
+    # A payload sealed without the IPv6 MTU read has no `ipv6_mtu` section.
+    if "ipv6_mtu" in raw:
+        add("ipv6_mtu", rows=len(_parse_ipv6_mtus(raw["ipv6_mtu"])))
     for key in ("routes", "routes6"):
         add(key, rows=rib.prefixes.get(key, 0))
         tables = raw.get(f"{key}_tables")
@@ -4962,6 +5029,8 @@ class VyosCollector(SshCliCollector):
     PARSER_VERSION = "2"
     NORMALIZATION_VERSIONS: ClassVar[dict[str, str]] = {
         "mtu": MTU_NORMALIZATION_VERSION,
+        # Interface holds the IPv6 MTU of the kernel from the `ipv6_mtu` read.
+        "ipv6_mtu": "1",
         # VyOS 1.3 configuration is marked unread. A refusal recorded `ok`
         # reads as the refusal. The side tables are judged by their reads. A
         # VyOS 1.3 interface policy binding leaves the interface undecided.
@@ -5008,7 +5077,7 @@ class VyosCollector(SshCliCollector):
         # by gets a WanLink of kind `static`.
         "static_uplink": "1",
     }
-    NORMALIZATION_OUTCOME_KEYS = ("config", "link_speeds", "links", "version")
+    NORMALIZATION_OUTCOME_KEYS = ("config", "ipv6_mtu", "link_speeds", "links", "version")
     # `show version` holds the uptime, and the BGP summary holds the uptimes
     # and prefix counters of its sessions. Both differ on every fetch. Neither
     # key is volatile. The Device node (serial, OS version, uid) is built from
@@ -5021,7 +5090,7 @@ class VyosCollector(SshCliCollector):
     # it feeds only the `arp` side table, and a change in it must not make the
     # configuration of the device read as changed.
     VOLATILE_RAW_KEYS = ("neigh",)
-    # `links` and `link_speeds` are graph-affecting keys.
+    # `links`, `link_speeds` and `ipv6_mtu` are graph-affecting keys.
     OBSERVATION_RAW_KEYS = ("routes", "routes6", "routes_tables", "routes6_tables", "neigh")
     # `normalize` mirrors the routing tables with at most `rib_graph_max_routes`
     # rows into the graph as LEARNED_ROUTE edges (`_learned_routes`). The
@@ -5037,6 +5106,7 @@ class VyosCollector(SshCliCollector):
         "addrs": (),
         "neigh": (),
         "link_speeds": (),
+        "ipv6_mtu": (),
         "routes": (),
         "routes6": (),
     }
@@ -5115,6 +5185,7 @@ class VyosCollector(SshCliCollector):
         raw["neigh"] = await run_optional("neigh", READ_COMMANDS["neigh"])
         # `run_optional` gets the identity parse for the text output.
         raw["link_speeds"] = await run_optional("link_speeds", READ_COMMANDS["link_speeds"], parse=as_text)
+        raw["ipv6_mtu"] = await run_optional("ipv6_mtu", READ_COMMANDS["ipv6_mtu"], parse=as_text)
         # A read that fails gives `[]`, and its outcome is recorded.
         raw["routes"] = await run_optional("routes", READ_COMMANDS["routes"], parse=as_text)
         raw["routes6"] = await run_optional("routes6", READ_COMMANDS["routes6"], parse=as_text)

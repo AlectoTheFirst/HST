@@ -1058,19 +1058,43 @@ class _GraphCollector:
         # is listed 1 time.
         self._row: list[str] | None = None
         self._row_seen: set[str] = set()
+        # The element ids of the nodes and the relationships that the record in
+        # progress reached and the caps dropped, in order of first contact.
+        self._dropped_nodes: dict[str, None] = {}
+        self._dropped_rels: dict[str, None] = {}
 
-    def add_record(self, values: Iterable[Any]) -> list[str]:
-        """Collect the values of one record and return the ids of the payload
-        nodes that it touched. The table and the canvas select by these ids.
+    def add_record(self, values: Iterable[Any]) -> tuple[list[str], dict[str, list[str]] | None]:
+        """Collect the values of one record. Return the ids of the payload nodes
+        that it touched, and the ids of the nodes and relationships that it
+        reached and the caps dropped. The table and the canvas select by the
+        first list. The client loads the dropped ids with POST /explore/elements.
 
         One walk collects the payload and the ids. A node that the cap dropped
-        is not in `nodes` and is not listed.
+        is not in `nodes` and is not in the first list. The dropped ids are None
+        when the caps dropped nothing of the record.
         """
         self._row, self._row_seen = [], set()
+        self._dropped_nodes, self._dropped_rels = {}, {}
         for value in values:
             self.add(value)
         touched, self._row = self._row, None
-        return touched
+        # A later value of the record can add a dropped end node to the payload.
+        nodes = [i for i in self._dropped_nodes if i not in self.nodes]
+        if not nodes and not self._dropped_rels:
+            return touched, None
+        return touched, {"nodes": nodes, "relationships": list(self._dropped_rels)}
+
+    def _drop_node(self, element_id: str) -> None:
+        if self._row is not None:
+            self._dropped_nodes[element_id] = None
+
+    def _drop_rel(self, rel: Any) -> None:
+        if self._row is None:
+            return
+        self._dropped_rels[rel.element_id] = None
+        for end in (rel.start_node.element_id, rel.end_node.element_id):
+            if end not in self.nodes:
+                self._dropped_nodes[end] = None
 
     def _touch(self, element_id: str) -> None:
         # The row lists only the ids that `nodes` holds.
@@ -1105,6 +1129,7 @@ class _GraphCollector:
             return
         if len(self.nodes) >= MAX_GRAPH_NODES:
             self.truncated = True
+            self._drop_node(node.element_id)
             return
         payload = {
             "id": node.element_id,
@@ -1128,12 +1153,14 @@ class _GraphCollector:
             # payload holds is a node that this row touched.
             self._touch(rel.start_node.element_id)
             self._touch(rel.end_node.element_id)
+            self._drop_rel(rel)
             return
         # A relationship is kept only when the payload holds both of its end nodes.
         self._node(rel.start_node)
         self._node(rel.end_node)
         if rel.start_node.element_id not in self.nodes or rel.end_node.element_id not in self.nodes:
             self.truncated = True
+            self._drop_rel(rel)
             return
         payload = {
             "id": rel.element_id,
@@ -1159,16 +1186,24 @@ def rows_to_table(
     records: list[dict[str, Any]],
     truncated: bool = False,
     nodes: list[list[str]] | None = None,
+    dropped: list[dict[str, list[str]] | None] | None = None,
 ) -> dict[str, Any]:
     """Named columns and row arrays, JSON-round-tripped with a str() fallback.
 
     `nodes` holds one id list per record. It becomes the `nodes` of each row,
-    the payload nodes that the record touched. Without it a row has `row` only."""
+    the payload nodes that the record touched. Without it a row has `row` only.
+    `dropped` holds one entry per record. A record whose entry is not None gets
+    it as `dropped`, the ids of the nodes and relationships that the graph caps
+    dropped."""
     truncated = truncated or len(records) > MAX_ROWS
     rows: list[dict[str, Any]] = [{"row": [r.get(k) for k in keys]} for r in records[:MAX_ROWS]]
     if nodes is not None:
         for row, ids in zip(rows, nodes[:MAX_ROWS], strict=True):
             row["nodes"] = ids
+    if dropped is not None:
+        for row, dropped_ids in zip(rows, dropped[:MAX_ROWS], strict=True):
+            if dropped_ids is not None:
+                row["dropped"] = dropped_ids
     rows = json.loads(json.dumps(rows, default=str))
     return {"columns": keys, "data": rows, "truncated": truncated}
 
@@ -1187,7 +1222,9 @@ def run_readonly(
     `graph=True` adds the nodes and relationships that the result touched,
     for the node-link view. Each row then also has `nodes`, the element ids of
     the payload nodes that the record touched, in order of first contact.
-    Hidden columns, paths and relationship ends count.
+    Hidden columns, paths and relationship ends count. A row that reached a
+    node or a relationship that the graph caps dropped also has `dropped`, with
+    the element ids of those nodes and relationships in order of first contact.
 
     A column whose name starts with `_` is graph-only. Its values go to the
     graph payload and stay out of the table. The catalog queries use such a
@@ -1203,12 +1240,20 @@ def run_readonly(
     @unit_of_work(timeout=NEO4J_TIMEOUT_S)
     def work(
         tx: Any,
-    ) -> tuple[list[str], list[dict[str, Any]], list[list[str]], bool, _GraphCollector | None]:
+    ) -> tuple[
+        list[str],
+        list[dict[str, Any]],
+        list[list[str]],
+        list[dict[str, list[str]] | None],
+        bool,
+        _GraphCollector | None,
+    ]:
         # Transaction.run reads its kwargs as query parameters too. The user dict goes in `parameters`.
         result = tx.run(query, parameters=params)
         records: list[dict[str, Any]] = []
         # One id list per record, parallel to `records`. The list is empty without the graph.
         row_nodes: list[list[str]] = []
+        row_dropped: list[dict[str, list[str]] | None] = []
         overflow = False
         total_bytes = 0
         collector = _GraphCollector() if graph else None
@@ -1219,10 +1264,13 @@ def run_readonly(
             if collector is not None:
                 # The collector reads `record.values()`. `record.data()` returns a
                 # node as a property dict without labels and relationships.
-                touched = collector.add_record(record.values())
+                touched, dropped = collector.add_record(record.values())
                 row_nodes.append(touched)
-                # The id list is part of the row and counts toward MAX_RESULT_BYTES.
+                row_dropped.append(dropped)
+                # The id lists are part of the row and count toward MAX_RESULT_BYTES.
                 total_bytes += len(json.dumps(touched))
+                if dropped is not None:
+                    total_bytes += len(json.dumps(dropped))
             data = record.data()
             # `_`-prefixed columns are graph-only and reach neither the table nor the size count.
             for hidden in [k for k in data if k.startswith("_")]:
@@ -1239,19 +1287,20 @@ def run_readonly(
             records.append(data)
         keys = list(result.keys())
         result.consume()
-        return keys, records, row_nodes, overflow, collector
+        return keys, records, row_nodes, row_dropped, overflow, collector
 
     # READ access covers the autocommit pointer read as well as the managed read.
     with dbmod.session(settings, access_mode="READ") as s:
         if "snap" not in params:
             cts = snapshotmod.resolve(s, settings).cts
             params = {**params, "snap": snapshotmod.snap_param(cts)}
-        keys, records, row_nodes, overflow, collector = s.execute_read(work)
+        keys, records, row_nodes, row_dropped, overflow, collector = s.execute_read(work)
     table = rows_to_table(
         [k for k in keys if not k.startswith("_")],
         records,
         truncated=overflow,
         nodes=row_nodes if collector is not None else None,
+        dropped=row_dropped if collector is not None else None,
     )
     if collector is not None:
         table["graph"] = collector.payload()

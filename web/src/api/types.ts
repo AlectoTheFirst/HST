@@ -313,6 +313,8 @@ export interface CannedQuery {
   section?: string;
   /** More words the palette matches, beside the title and the group. */
   keywords?: string[];
+  /** The columns whose values identify one row in every run. */
+  row_key?: string[];
 }
 
 export interface QueryCatalog {
@@ -998,10 +1000,13 @@ export interface ResultGraph {
 }
 
 /** `nodes` holds the element ids of the graph payload nodes that the row touched,
- *  in first-contact order. */
+ *  in first-contact order. `dropped` holds the element ids of the nodes and
+ *  relationships that the row reached and the graph caps dropped, in
+ *  first-contact order. */
 export interface ResultRow {
   row: unknown[];
   nodes?: string[];
+  dropped?: { nodes: string[]; relationships: string[] };
 }
 
 export interface QueryResult {
@@ -1009,6 +1014,35 @@ export interface QueryResult {
   data: ResultRow[];
   truncated: boolean;
   graph?: ResultGraph;
+}
+
+// --- /api/queries/{key}/compare ----------------------------------------------
+
+export type RowState = "added" | "removed" | "changed" | "same";
+
+export interface CompareRow extends ResultRow {
+  state: RowState;
+  /** The cells of the older run, on a changed row. */
+  old_row?: unknown[];
+  changed_columns?: string[];
+}
+
+/** The rows of one query in 2 runs. The rows of the newer run come first,
+ *  then the removed rows. The `nodes` of a removed row are ids of `old_graph`. */
+export interface QueryCompare {
+  columns: string[];
+  /** The columns that paired the rows, or null when the whole row is the identity. */
+  key: string[] | null;
+  rows: CompareRow[];
+  counts: Record<RowState, number>;
+  /** A side holds fewer rows than the query matched. */
+  partial: boolean;
+  /** The run id of the older side. */
+  snapshot: number;
+  /** The run id of the newer side. */
+  against: number;
+  graph?: ResultGraph;
+  old_graph?: ResultGraph;
 }
 
 // --- /api/cypher -------------------------------------------------------------

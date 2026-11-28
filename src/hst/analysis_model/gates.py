@@ -411,6 +411,7 @@ def expand_aci_contracts(
     *,
     sources: tuple[tuple[int, int, int], ...] | None = None,
     destinations: tuple[tuple[int, int, int], ...] | None = None,
+    redirect_targets: Mapping[str, StateKey] | None = None,
 ) -> GateExpansion:
     """Compile known ACI EPG-pair contracts with implicit deny.
 
@@ -424,14 +425,27 @@ def expand_aci_contracts(
     `vrf_enforcement`). An unenforced VRF shared by both EPGs permits the pair
     before any contract is consulted. When the enforcement mode cannot be
     determined for the pair, the flows that no contract permits are unknown.
-    A flow with only one ACI endpoint is unknown.
 
-    The gate runs where the request enters, in `context.vrf`, and the endpoints
-    are scoped to that VRF (`_AciIndex.scope`). A source endpoint is one of that
-    VRF. A destination endpoint is one of a VRF of the same fabric. A packet that
-    enters in a context outside every ACI fabric has no ACI source. An address
-    that two EPGs of one side hold is unknown, as an endpoint with several EPG
-    identities is in the trace and the symbolic gate.
+    An address that no endpoint and no subnet of a fabric holds has the
+    external EPG of the VRF whose longest subnet matches it
+    (`_AciIndex._scope`). A flow with 1 end at an endpoint and no EPG and no
+    external EPG at its other end is unknown.
+
+    The gates run where the request enters. The first gate is the gate of
+    `context.vrf`, with the endpoints scoped to that VRF (`_AciIndex.scope`). A
+    source endpoint is one of that VRF. A destination is an endpoint of a VRF
+    of the same fabric or an external EPG of the fabric. 1 gate for each other
+    fabric follows (`_AciIndex.external_scopes`). It judges the packets to an
+    endpoint of that fabric, and their source is an external EPG of that
+    fabric. An address that two EPGs of one side hold is unknown, as an
+    endpoint with several EPG identities is in the trace and the symbolic gate.
+
+    A contract with a service graph redirects the packets that its filter
+    permits to the destination of the redirect policy of its consumer connector
+    (`_aci_contract_redirect`). `redirect_targets` holds the state of each
+    destination address. The pair is unknown when the redirect is not
+    established, when a second contract joins the pair, when an address has no
+    state, and in the gate of another fabric.
 
     The EPG index is built once per graph. With the `sources` and `destinations`
     of the request given, a request whose sources hold no source endpoint and
@@ -441,18 +455,43 @@ def expand_aci_contracts(
     index = _aci_index(graph, context.address_family)
     if not index.epg_intervals:
         return GateExpansion(downstream, (), (), True)
-    scope = index.scope(context.vrf)
     af = context.address_family
-    if (
-        sources is not None
-        and destinations is not None
-        and not _intervals_meet(scope.source_all, [(lo, hi) for family, lo, hi in sources if family == af])
-        and not _intervals_meet(
-            scope.destination_all, [(lo, hi) for family, lo, hi in destinations if family == af]
-        )
-    ):
-        return GateExpansion(downstream, (), (), True)
-    key = StateKey(f"gate:aci:{context.vrf}", context, "aci-contract")
+    entry = downstream
+    nodes: list[NodeSpec] = []
+    gap_refs: set[str] = set()
+    for scope in reversed((index.scope(context.vrf), *index.external_scopes(context.vrf))):
+        if not scope.source_all and not scope.destination_endpoint_all:
+            continue
+        if (
+            sources is not None
+            and destinations is not None
+            and not _intervals_meet(
+                scope.source_all if scope.external is None else (),
+                [(lo, hi) for family, lo, hi in sources if family == af],
+            )
+            and not _intervals_meet(
+                scope.destination_endpoint_all, [(lo, hi) for family, lo, hi in destinations if family == af]
+            )
+        ):
+            continue
+        expansion = _expand_aci_scope(graph, index, scope, context, entry, redirect_targets or {})
+        entry = expansion.entry
+        nodes.extend(expansion.nodes)
+        gap_refs.update(expansion.gaps)
+    return GateExpansion(entry, tuple(nodes), (), not gap_refs, tuple(sorted(gap_refs)))
+
+
+def _expand_aci_scope(
+    graph: GraphInventory,
+    index: _AciIndex,
+    scope: _AciScope,
+    context: ExecutionContext,
+    downstream: StateKey,
+    redirect_targets: Mapping[str, StateKey],
+) -> GateExpansion:
+    """The gate of 1 scope of `expand_aci_contracts`."""
+    where = context.vrf if scope.external is None else f"{context.vrf}:external:{scope.external}"
+    key = StateKey(f"gate:aci:{where}", context, "aci-contract")
     edges: list[EdgeSpec] = []
     terminals: list[NodeSpec] = []
     gaps: set[str] = set()
@@ -498,9 +537,22 @@ def expand_aci_contracts(
             contracts = consumed & index.provides.get(destination_epg, frozenset())
             enforcement = vrf_enforcement(source_vrf, index.epg_vrf[destination_epg][0], pref)
             filters = [index.contract_filter(graph, uid) for uid in sorted(contracts)]
+            permitted, kind = downstream, "permit"
+            if any(index.has_graph(graph, uid) for uid in contracts):
+                # the consumer connector of the 1 contract of the pair
+                redirect = (
+                    index.redirect(graph, next(iter(contracts)))
+                    if len(contracts) == 1 and scope.external is None
+                    else None
+                )
+                if redirect is not None and all(address in redirect_targets for address in redirect):
+                    permitted, kind = redirect_targets[redirect[0]], "redirect"
+                    filters = [index.graph_filter(graph, next(iter(contracts)))]
+                else:
+                    filters = [None]
             if filters and all(predicate is not None for predicate in filters):
                 allowed = AnyOf(tuple(predicate for predicate in filters if predicate is not None))
-                edges.append(EdgeSpec(f"aci:permit:{label}", downstream, AllOf((pair, allowed))))
+                edges.append(EdgeSpec(f"aci:{kind}:{label}", permitted, AllOf((pair, allowed))))
                 if enforcement == "enforced" and bypass:
                     bypassed.append(AllOf((pair, Not(allowed))))
                 elif enforcement == "enforced" and destination_epg in reverse:
@@ -563,44 +615,105 @@ def expand_aci_contracts(
                 )
             )
     if undecided:
-        unknown = StateKey(f"gate:aci:enforcement-unknown:{context.vrf}", context, "aci-contract")
+        unknown = StateKey(f"gate:aci:enforcement-unknown:{where}", context, "aci-contract")
         terminals.append(NodeSpec(unknown, terminal="unknown", complete=False))
         edges.append(EdgeSpec("aci:enforcement-unknown", unknown, AnyOf(tuple(undecided))))
         gaps.add("ACI_VRF_ENFORCEMENT_UNKNOWN")
     if reversed_pairs:
-        unknown = StateKey(f"gate:aci:reverse-contract:{context.vrf}", context, "aci-contract")
+        unknown = StateKey(f"gate:aci:reverse-contract:{where}", context, "aci-contract")
         terminals.append(NodeSpec(unknown, terminal="unknown", complete=False))
         edges.append(EdgeSpec("aci:reverse-contract", unknown, AnyOf(tuple(reversed_pairs))))
         gaps.add("ACI_REVERSE_CONTRACT_UNEVALUATED")
     if bypassed:
-        unknown = StateKey(f"gate:aci:contract-bypass:{context.vrf}", context, "aci-contract")
+        unknown = StateKey(f"gate:aci:contract-bypass:{where}", context, "aci-contract")
         terminals.append(NodeSpec(unknown, terminal="unknown", complete=False))
         edges.append(EdgeSpec("aci:contract-bypass", unknown, AnyOf(tuple(bypassed))))
         gaps.add("ACI_CONTRACT_BYPASS_UNKNOWN")
     any_source, any_destination = scope.source_any, scope.destination_any
     if scope.source_all and scope.destination_all and scope.ambiguous is not None:
         # the endpoint pairs above leave out the addresses two EPGs of one side hold
-        ambiguous = StateKey(f"gate:aci:ambiguous:{context.vrf}", context, "aci-contract")
+        ambiguous = StateKey(f"gate:aci:ambiguous:{where}", context, "aci-contract")
         terminals.append(NodeSpec(ambiguous, terminal="unknown", complete=False))
         edges.append(
             EdgeSpec("aci:ambiguous", ambiguous, AllOf((any_source, any_destination, scope.ambiguous)))
         )
         gaps.add("ACI_ENDPOINT_IDENTITY_UNKNOWN")
     # The endpoint pairs and the ambiguous addresses cover exactly the product
-    # of all source endpoints and all destination endpoints. A flow with
-    # exactly one end at an endpoint is unknown, as in path/gates/aci.py.
-    edges.append(EdgeSpec("aci:non-endpoint", downstream, AllOf((Not(any_source), Not(any_destination)))))
-    one_end = StateKey(f"gate:aci:one-endpoint:{context.vrf}", context, "aci-contract")
+    # of all sources and all destinations. An address that an external EPG
+    # classifies is a source or a destination. A flow with exactly 1 end at
+    # an endpoint and no class at its other end is unknown, as in
+    # path/gates/aci.py. An external scope judges only the packets to an
+    # endpoint of its fabric.
+    to_endpoint = scope.destination_endpoint_any
+    if scope.external is None:
+        edges.append(EdgeSpec("aci:non-endpoint", downstream, AllOf((Not(any_source), Not(to_endpoint)))))
+        one_end_guard: Predicate = AnyOf(
+            (AllOf((any_source, Not(any_destination))), AllOf((Not(any_source), to_endpoint)))
+        )
+    else:
+        edges.append(EdgeSpec("aci:non-endpoint", downstream, Not(to_endpoint)))
+        one_end_guard = AllOf((Not(any_source), to_endpoint))
+    one_end = StateKey(f"gate:aci:one-endpoint:{where}", context, "aci-contract")
     terminals.append(NodeSpec(one_end, terminal="unknown", complete=False))
-    one_end_guard = AnyOf(
-        (AllOf((any_source, Not(any_destination))), AllOf((Not(any_source), any_destination)))
-    )
     edges.append(EdgeSpec("aci:one-endpoint", one_end, one_end_guard))
     gaps.add("ACI_ONE_ENDPOINT_UNKNOWN")
     # The unknown EPG pairs end in their own unknown terminals.
     return GateExpansion(
         key, (*terminals, NodeSpec(key, tuple(edges), complete=True)), (), not gaps, tuple(sorted(gaps))
     )
+
+
+def expand_aci_reply_redirects(
+    graph: GraphInventory,
+    context: ExecutionContext,
+    downstream: StateKey,
+    redirect_targets: Mapping[str, StateKey],
+) -> GateExpansion:
+    """Redirect the replies of the EPG pairs whose contract has a service graph.
+
+    The reply of a pair enters in the VRF of the provider EPG. The gate sends
+    the packets from the provider EPG to the consumer EPG to the destination
+    of the redirect policy of the provider connector. Each other packet goes
+    to `downstream`. The pairs are those that `expand_aci_contracts`
+    redirects. Such a pair has 1 contract, and each packet that the forward
+    gate permits for the pair is redirected."""
+    index = _aci_index(graph, context.address_family)
+    if not index.epg_intervals or not redirect_targets:
+        return GateExpansion(downstream, (), (), True)
+    scope = index.scope(context.vrf)
+    edges: list[EdgeSpec] = []
+    claimed: list[Predicate] = []
+    for provider in sorted(scope.source_predicates):
+        for contract in sorted(index.provides.get(provider, frozenset())):
+            redirect = index.redirect(graph, contract) if index.has_graph(graph, contract) else None
+            if redirect is None or not all(address in redirect_targets for address in redirect):
+                continue
+            known = index.graph_filter(graph, contract) is not None
+            for consumer in sorted(index.consumers.get(contract, frozenset())):
+                if (
+                    not known
+                    or consumer == provider
+                    or consumer not in scope.destination_predicates
+                    or index.consumes[consumer] & index.provides[provider] != {contract}
+                ):
+                    continue
+                predicate = AllOf((scope.source_predicates[provider], scope.destination_predicates[consumer]))
+                edges.append(
+                    EdgeSpec(
+                        f"aci:reply-redirect:{provider}:{consumer}", redirect_targets[redirect[1]], predicate
+                    )
+                )
+                claimed.append(predicate)
+    if not edges:
+        return GateExpansion(downstream, (), (), True)
+    key = StateKey(f"gate:aci:reply-redirect:{downstream.location}", context, "aci-contract")
+    edges.append(EdgeSpec("aci:reply-direct", downstream, Not(AnyOf(tuple(claimed)))))
+    return GateExpansion(key, (NodeSpec(key, tuple(edges), complete=True),), (), True)
+
+
+def aci_fabric_contexts(graph: GraphInventory, af: int) -> frozenset[str]:
+    """The VRFs of the ACI fabrics of the graph."""
+    return _aci_index(graph, af).aci_vrfs
 
 
 def _next(context: ExecutionContext) -> StateKey:
@@ -1104,6 +1217,12 @@ class _AciScope:
     source_any: Predicate
     destination_any: Predicate
     ambiguous: Predicate | None
+    # The destination endpoints, without the addresses of the external EPGs.
+    destination_endpoint_all: tuple[tuple[int, int], ...]
+    destination_endpoint_any: Predicate
+    # The name of the fabric of an external scope (`_AciIndex.external_scopes`),
+    # None for the scope of the entry context.
+    external: str | None = None
 
 
 class _AciIndex:
@@ -1125,11 +1244,42 @@ class _AciIndex:
                 grouped.setdefault(membership.uid, []).extend(intervals)
         self.epg_intervals = {epg: _merge_intervals(values) for epg, values in grouped.items()}
         self.epg_vrf = {epg: _aci_epg_vrf(graph, epg) for epg in self.epg_intervals}
+        # The external EPGs with 1 VRF and a subnet, and the addresses that
+        # each classifies in its VRF. The longest subnet of the VRF wins. The
+        # addresses of the endpoints and of the subnets of a fabric are no
+        # part of them (`_scope`).
+        self.external_intervals: dict[str, tuple[tuple[int, int], ...]] = {}
+        external_vrf: dict[str, Any] = {}
+        subnets: dict[str, dict[str, list[tuple[int, int]]]] = {}
+        for uid in graph.labels.get("ExtEpg", ()):
+            vrfs = _aci_external_vrfs(graph, uid)
+            matched = [
+                item for target in graph.targets(uid, "MATCHES") for item in _node_intervals(target, af)
+            ]
+            if len(vrfs) == 1 and matched:
+                external_vrf[uid] = next(iter(vrfs.values()))
+                subnets.setdefault(external_vrf[uid].uid, {})[uid] = matched
+        for groups in subnets.values():
+            for uid, matched in groups.items():
+                longer = [
+                    (low, high)
+                    for other, values in groups.items()
+                    if other != uid
+                    for low, high in values
+                    if any(outer != (low, high) and outer[0] <= low and high <= outer[1] for outer in matched)
+                ]
+                self.external_intervals[uid] = _subtract_intervals(
+                    _merge_intervals(matched), _merge_intervals(longer)
+                )
+        self.epg_vrf.update(
+            {uid: (vrf.uid, vrf.props.get("pc_enf_pref")) for uid, vrf in external_vrf.items()}
+        )
+        members = (*self.epg_intervals, *self.external_intervals)
         self.consumes = {
-            epg: frozenset(item.uid for item in graph.targets(epg, "CONSUMES")) for epg in self.epg_intervals
+            epg: frozenset(item.uid for item in graph.targets(epg, "CONSUMES")) for epg in members
         }
         self.provides = {
-            epg: frozenset(item.uid for item in graph.targets(epg, "PROVIDES")) for epg in self.epg_intervals
+            epg: frozenset(item.uid for item in graph.targets(epg, "PROVIDES")) for epg in members
         }
         providers: dict[str, set[str]] = {}
         for epg, contracts in self.provides.items():
@@ -1143,6 +1293,9 @@ class _AciIndex:
         self.consumers = {contract: frozenset(epgs) for contract, epgs in consumers.items()}
         # The reason why an enforced VRF cannot implicitly deny the pairs of the EPG.
         self.epg_bypass = {epg: _aci_epg_bypass(graph, epg) for epg in self.epg_intervals}
+        self.epg_bypass.update(
+            {uid: contract_bypass(vrf.props.get("contract_bypass")) for uid, vrf in external_vrf.items()}
+        )
         self.aci_vrfs = frozenset(
             vrf.uid for bd in graph.labels.get("BridgeDomain", ()) for vrf in graph.targets(bd, "IN_VRF")
         )
@@ -1162,13 +1315,49 @@ class _AciIndex:
             vrf: frozenset({vrf, *(other for other, names in fabrics.items() if names & fabrics[vrf])})
             for vrf in self.aci_vrfs
         }
+        # The subnets of each fabric VRF: the subnets of its bridge domains and
+        # its connected prefixes. No external EPG classifies their addresses.
+        fabric_subnets: dict[str, list[tuple[int, int]]] = {}
+        for bd in graph.labels.get("BridgeDomain", ()):
+            held = [item for prefix in graph.sources(bd, "IN") for item in _node_intervals(prefix, af)]
+            for vrf in graph.targets(bd, "IN_VRF"):
+                fabric_subnets.setdefault(vrf.uid, []).extend(held)
+        for vrf_uid in self.aci_vrfs:
+            fabric_subnets.setdefault(vrf_uid, []).extend(
+                item
+                for relation in graph.outgoing.get((vrf_uid, "ORIGINATES"), ())
+                if relation.props.get("proto") == "connected" and relation.end in graph.nodes
+                for item in _node_intervals(graph.nodes[relation.end], af)
+            )
+        self.fabric_subnets = {vrf: _merge_intervals(values) for vrf, values in fabric_subnets.items()}
         self._scopes: dict[str, _AciScope] = {}
+        self._external_scopes: dict[str, tuple[_AciScope, ...]] = {}
         self._filters: dict[str, Predicate | None] = {}
+        self._graph_filters: dict[str, Predicate | None] = {}
+        self._redirects: dict[str, tuple[str, str] | None] = {}
 
     def contract_filter(self, graph: GraphInventory, contract_uid: str) -> Predicate | None:
         if contract_uid not in self._filters:
             self._filters[contract_uid] = _aci_contract_filter(graph, contract_uid, self.af)
         return self._filters[contract_uid]
+
+    def has_graph(self, graph: GraphInventory, contract_uid: str) -> bool:
+        return any(
+            graph.targets(subject.uid, "APPLIES_GRAPH") for subject in graph.targets(contract_uid, "HAS")
+        )
+
+    def graph_filter(self, graph: GraphInventory, contract_uid: str) -> Predicate | None:
+        """The filter of a contract with a service graph."""
+        if contract_uid not in self._graph_filters:
+            self._graph_filters[contract_uid] = _aci_contract_filter(
+                graph, contract_uid, self.af, graphs=True
+            )
+        return self._graph_filters[contract_uid]
+
+    def redirect(self, graph: GraphInventory, contract_uid: str) -> tuple[str, str] | None:
+        if contract_uid not in self._redirects:
+            self._redirects[contract_uid] = _aci_contract_redirect(graph, contract_uid)
+        return self._redirects[contract_uid]
 
     def scope(self, context_vrf: str) -> _AciScope:
         """The source and destination endpoints of a packet that enters in `context_vrf`.
@@ -1177,9 +1366,9 @@ class _AciIndex:
         the destination endpoints are those of the VRFs of the same fabric. An
         address that the entry VRF holds is the endpoint of that VRF. An EPG
         whose VRF does not resolve counts on both sides, and its pairs have no
-        known enforcement mode. Outside every fabric no source is an ACI
-        endpoint, and every ACI endpoint is a destination. A flow into the
-        fabric is unknown."""
+        known enforcement mode. The external EPGs of the fabric are
+        destinations (`_scope`). A VRF outside every fabric has an empty
+        scope, and `external_scopes` holds the fabrics of its packets."""
         cached = self._scopes.get(context_vrf)
         if cached is not None:
             return cached
@@ -1204,7 +1393,74 @@ class _AciIndex:
                 elif vrf_of[epg] in fabric and (rest := _subtract_intervals(values, owned)):
                     destinations[epg] = rest
         else:
-            sources, destinations = {}, dict(self.epg_intervals)
+            # `external_scopes` holds the fabrics of a packet from outside.
+            sources, destinations = {}, {}
+            fabric = frozenset()
+        scope = self._scope(sources, destinations, fabric, None)
+        self._scopes[context_vrf] = scope
+        return scope
+
+    def external_scopes(self, context_vrf: str) -> tuple[_AciScope, ...]:
+        """The scopes of the fabrics that `context_vrf` is not in, one per
+        fabric. A packet from outside a fabric has the external EPG of its
+        source address as its source, and the endpoints of the fabric are its
+        destinations. The endpoints of an EPG whose VRF does not resolve are
+        a scope with no source."""
+        cached = self._external_scopes.get(context_vrf)
+        if cached is not None:
+            return cached
+        vrf_of = {epg: vrf for epg, (vrf, _pref) in self.epg_vrf.items()}
+        own = self.fabric_vrfs.get(context_vrf, frozenset())
+        out = []
+        for fabric in sorted(set(self.fabric_vrfs.values()) - {own}, key=sorted):
+            destinations = {
+                epg: values for epg, values in self.epg_intervals.items() if vrf_of[epg] in fabric
+            }
+            if destinations:
+                out.append(self._scope({}, destinations, fabric, min(fabric)))
+        if context_vrf not in self.aci_vrfs:
+            unresolved = {epg: values for epg, values in self.epg_intervals.items() if vrf_of[epg] is None}
+            if unresolved:
+                out.append(self._scope({}, unresolved, frozenset(), "unresolved"))
+        self._external_scopes[context_vrf] = tuple(out)
+        return self._external_scopes[context_vrf]
+
+    def _scope(
+        self,
+        sources: dict[str, tuple[tuple[int, int], ...]],
+        destinations: dict[str, tuple[tuple[int, int], ...]],
+        fabric: frozenset[str],
+        external: str | None,
+    ) -> _AciScope:
+        """The scope of the endpoint `sources` and `destinations` of the VRFs
+        `fabric`. The external EPGs of these VRFs classify the addresses that
+        no endpoint of the 2 sides and no subnet of these VRFs holds. They are
+        destinations in the scope of the entry context and sources in an
+        external scope."""
+        vrf_of = {epg: vrf for epg, (vrf, _pref) in self.epg_vrf.items()}
+        endpoints = _merge_intervals(
+            (
+                *(
+                    value
+                    for group in (sources, destinations)
+                    for values in group.values()
+                    for value in values
+                ),
+                *(value for vrf in fabric for value in self.fabric_subnets.get(vrf, ())),
+            )
+        )
+        destination_endpoint_all = _merge_intervals(
+            value for values in destinations.values() for value in values
+        )
+        classified = {
+            uid: rest
+            for uid, values in self.external_intervals.items()
+            if vrf_of[uid] in fabric and (rest := _subtract_intervals(values, endpoints))
+        }
+        if external is None:
+            destinations = {**destinations, **classified}
+        else:
+            sources = {**sources, **classified}
         source_held, destination_held = _held_twice(sources), _held_twice(destinations)
         source_predicates = {
             epg: _ranges("source_address", rest)
@@ -1233,7 +1489,8 @@ class _AciIndex:
         )
         source_all = _merge_intervals(value for values in sources.values() for value in values)
         destination_all = _merge_intervals(value for values in destinations.values() for value in values)
-        scope = _AciScope(
+        destination_any = _ranges("destination_address", destination_all)
+        return _AciScope(
             MappingProxyType(source_predicates),
             MappingProxyType(destination_predicates),
             MappingProxyType({vrf: frozenset(epgs) for vrf, epgs in vrf_destinations.items()}),
@@ -1247,11 +1504,15 @@ class _AciIndex:
             source_all,
             destination_all,
             _ranges("source_address", source_all),
-            _ranges("destination_address", destination_all),
+            destination_any,
             AnyOf(ambiguous) if ambiguous else None,
+            destination_endpoint_all,
+            # one object for the 2 fields of a scope with no external destination
+            destination_any
+            if destination_endpoint_all == destination_all
+            else _ranges("destination_address", destination_endpoint_all),
+            external,
         )
-        self._scopes[context_vrf] = scope
-        return scope
 
 
 def _aci_index(graph: GraphInventory, af: int) -> _AciIndex:
@@ -1261,6 +1522,17 @@ def _aci_index(graph: GraphInventory, af: int) -> _AciIndex:
     if index is None:
         index = graph.derived[key] = _AciIndex(graph, af)
     return index
+
+
+def _aci_external_vrfs(graph: GraphInventory, uid: str) -> dict[str, GraphNode]:
+    """The VRFs of the L3Outs of an external EPG, by uid. The L3Out holds the
+    external EPG (`HAS`), or the external EPG is a part of it (`PART_OF`)."""
+    l3outs = [
+        node
+        for node in (*graph.sources(uid, "HAS"), *graph.targets(uid, "PART_OF"))
+        if "L3Out" in node.labels
+    ]
+    return {vrf.uid: vrf for l3out in l3outs for vrf in graph.targets(l3out.uid, "IN_VRF")}
 
 
 def _aci_epg_vrf(graph: GraphInventory, epg_uid: str) -> tuple[str | None, Any]:
@@ -1292,7 +1564,55 @@ def _aci_epg_bypass(graph: GraphInventory, epg_uid: str) -> str | None:
     return contract_bypass(next(iter(vrfs.values())))
 
 
-def _aci_contract_filter(graph: GraphInventory, contract_uid: str, af: int | None = None) -> Predicate | None:
+def _aci_contract_redirect(graph: GraphInventory, contract_uid: str) -> tuple[str, str] | None:
+    """Return the addresses that the consumer connector and the provider
+    connector of the service graph of a contract redirect to, or None when the
+    redirect is not established.
+
+    The redirect is established when each subject of the contract applies the
+    same 1 graph, the graph has 1 node, and 1 REDIRECTS_VIA relationship of the
+    contract binds each of the 2 connectors of that node to a redirect policy
+    with 1 destination address (collectors/apic.py `_service_stage`)."""
+    templates: set[str] = set()
+    for subject in graph.targets(contract_uid, "HAS"):
+        applied = graph.targets(subject.uid, "APPLIES_GRAPH")
+        if len(applied) != 1:
+            return None
+        templates.add(applied[0].uid)
+    if len(templates) != 1:
+        return None
+    (template,) = templates
+    nodes = graph.targets(template, "HAS_NODE")
+    if len(nodes) != 1:
+        return None
+    names = {"any", str(nodes[0].props.get("name") or "")}
+    policies: dict[str, list[str]] = {"consumer": [], "provider": []}
+    for relation in graph.outgoing.get((contract_uid, "REDIRECTS_VIA"), ()):
+        connector = relation.props.get("connector")
+        if (
+            relation.props.get("graph") == template
+            and relation.props.get("node") in names
+            and connector in policies
+        ):
+            policies[connector].append(relation.end)
+    addresses: list[str] = []
+    for connector in ("consumer", "provider"):
+        if len(policies[connector]) != 1:
+            return None
+        destinations = graph.targets(policies[connector][0], "HAS_DEST")
+        if len(destinations) != 1 or not destinations[0].props.get("ip"):
+            return None
+        addresses.append(str(destinations[0].props["ip"]))
+    return addresses[0], addresses[1]
+
+
+def _aci_contract_filter(
+    graph: GraphInventory,
+    contract_uid: str,
+    af: int | None = None,
+    *,
+    graphs: bool = False,
+) -> Predicate | None:
     """Return the collected permit filter, or None when its semantics are incomplete.
 
     Each entry is read by core/aci_filter.py, as the trace and symbolic gates
@@ -1300,11 +1620,14 @@ def _aci_contract_filter(graph: GraphInventory, contract_uid: str, af: int | Non
     matches no packet of the model and adds nothing. An entry with a field that
     cannot be read makes the whole filter unknown. Only the filters that apply
     from the consumer to the provider count (`filter_applies`). A vzOutTerm
-    filter makes its contract one with collected entries."""
+    filter makes its contract one with collected entries.
+
+    A subject with a service graph makes the filter unknown. With `graphs`, the
+    filter of such a subject counts."""
     predicates: list[Predicate] = []
     collected = False
     for subject in graph.targets(contract_uid, "HAS"):
-        if graph.targets(subject.uid, "APPLIES_GRAPH"):
+        if graph.targets(subject.uid, "APPLIES_GRAPH") and not graphs:
             return None
         for relation in graph.outgoing.get((subject.uid, "USES_FILTER"), ()):
             applies = filter_applies(relation.props.get("direction"))

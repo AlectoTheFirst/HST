@@ -1534,7 +1534,7 @@ def test_off_and_inventory_modes_preserve_the_plain_trace(estate):
     # Common stages bound every candidate: the access SVI limit is a known upper bound.
     assert inventory["mtu"]["known_ceiling_bytes"] == 1500
     # Each VyOS interface MTU is one "both"-direction ceiling observation.
-    assert len(inventory["mtu"]["observations"]) == 25
+    assert len(inventory["mtu"]["observations"]) == 24
     assert MtuResult.model_validate({"outcome": "unknown", "coverage": {"complete": False}}).mode == "off"
     assert MtuResult().outcome == "not_assessed"
     assert MtuRequest().mode == "off"

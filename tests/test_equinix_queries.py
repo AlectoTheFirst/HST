@@ -34,6 +34,11 @@ def test_each_query_draws_its_subgraph_in_explore():
 
 def test_the_ended_states_are_the_reasoners():
     assert ast.literal_eval(queries._ENDED_CIRCUIT_STATES) == reasoner.ENDED_CIRCUIT_STATES
-    for key in ("equinix-unbound-ports", "equinix-circuits", "equinix-ended-circuits"):
+    for key in (
+        "equinix-unbound-ports",
+        "equinix-circuits",
+        "equinix-ended-circuits",
+        "equinix-device-links",
+    ):
         cypher = next(q["cypher"] for q in EQUINIX if q["key"] == key)
         assert queries._ENDED_CIRCUIT_STATES in cypher, key

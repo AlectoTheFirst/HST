@@ -39,9 +39,16 @@ export function hasRowLinks(rows: readonly ResultRow[]): boolean {
  *   - one: that row only, and the focus is cleared;
  *   - range: adds every pickable row from the anchor to `index`;
  *   - toggle: adds or removes that row.
- * A row that cannot be picked changes nothing.
+ * A row that cannot be picked changes nothing. With `visible`, a range adds
+ * the rows the row filter keeps only.
  */
-export function pick(state: SelectionState, rows: readonly ResultRow[], index: number, mode: PickMode): SelectionState {
+export function pick(
+  state: SelectionState,
+  rows: readonly ResultRow[],
+  index: number,
+  mode: PickMode,
+  visible?: ReadonlySet<number> | null,
+): SelectionState {
   if (!pickable(rows[index])) return state;
   if (mode === "one") return { picked: new Set([index]), anchor: index, focus: null };
   if (mode === "toggle") {
@@ -53,7 +60,7 @@ export function pick(state: SelectionState, rows: readonly ResultRow[], index: n
   const from = state.anchor ?? index;
   const [lo, hi] = from <= index ? [from, index] : [index, from];
   const next = new Set(state.picked);
-  for (let i = lo; i <= hi; i++) if (pickable(rows[i])) next.add(i);
+  for (let i = lo; i <= hi; i++) if (pickable(rows[i]) && (!visible || visible.has(i))) next.add(i);
   return { ...state, picked: next, anchor: state.anchor ?? index };
 }
 
@@ -106,11 +113,11 @@ export interface ResultSelection extends SelectionState {
   setFocus: (id: string | null) => void;
 }
 
-export function useResultSelection(rows: readonly ResultRow[]): ResultSelection {
+export function useResultSelection(rows: readonly ResultRow[], visible?: ReadonlySet<number> | null): ResultSelection {
   const [state, setState] = useState<SelectionState>(EMPTY_SELECTION);
   const index = useMemo(() => hitIndex(rows), [rows]);
   const rowsOf = useCallback((id: string) => index.get(id) ?? [], [index]);
-  const onPick = useCallback((i: number, mode: PickMode) => setState((s) => pick(s, rows, i, mode)), [rows]);
+  const onPick = useCallback((i: number, mode: PickMode) => setState((s) => pick(s, rows, i, mode, visible)), [rows, visible]);
   const pickRows = useCallback(
     (indexes: readonly number[]) =>
       setState((s) => {
