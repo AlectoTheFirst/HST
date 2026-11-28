@@ -45,14 +45,6 @@ EXPECTED: dict[str, tuple[str, str | None]] = {
 }
 
 
-def _cleanup(s):
-    s.run("MATCH ()-[r]->() WHERE r._scope = 'reasoner' DELETE r").consume()
-    s.run(
-        "MATCH (n:Obj) WHERE n._scope IN ['fixture:estate', 'meta:runs', 'meta:cycle', 'meta:cycles'] "
-        "DETACH DELETE n"
-    ).consume()
-
-
 def _requests(reference: dict) -> dict[str, dict]:
     """The compiled request of each connection of the demo applications."""
     from hst.applications.models import BusinessApplicationDefinition
@@ -74,7 +66,8 @@ def _requests(reference: dict) -> dict[str, dict]:
 
 
 def _measure(settings: Settings, reference: dict, request: dict, seconds: float) -> tuple:
-    """The verdict, the sorted gap codes and the stop reason of one connection."""
+    """The verdict, the sorted gap codes, the stop reason and the sorted places of the gaps
+    of one connection. A place is the gap code, the device and the context."""
     from hst.assessment.models import Analyze
     from hst.assessment.service import execute
     from hst.results.words import ANSWER_OF_VALUE
@@ -95,63 +88,40 @@ def _measure(settings: Settings, reference: dict, request: dict, seconds: float)
         value_of_answer.get(after.get("answer"), str(after.get("answer"))),
         tuple(sorted(result.get("missing_evidence") or ())),
         result.get("stop_reason"),
+        tuple(
+            sorted(
+                f"{gap.get('code') or gap.get('kind')} {gap.get('subject')} {gap.get('context_uid')}"
+                for gap in result.get("gaps") or ()
+            )
+        ),
     )
 
 
 @pytest.fixture(scope="module")
 def answers(tmp_path_factory):
-    """The answer of each connection: the verdict, the gap codes and the stop reason.
+    """The answer of each connection: the verdict, the gap codes, the stop reason and the
+    places of the gaps.
     A connection after the module bound is `not-measured`. An exception is the answer
     `error` with the exception text."""
-    from neo4j import GraphDatabase
-
-    from hst.app import fixture_runs
-    from hst.app.crypto import generate_key
-    from hst.assessment.service import snapshot_reference
-    from hst.core import db as dbmod
-    from hst.core.fixtures import load_fixture
+    from tests.support.demo_published import published_demo
 
     if os.environ.get("HST_SYMBOLIC_REQUIRE") == "1":
         importlib.import_module("dd.cudd")
     else:
         pytest.importorskip("dd.cudd", reason="native symbolic wheel required for these tests")
-    live = Settings(_env_file=None).neo4j_uri
-    if dbmod.same_endpoint(URI or "", live):
-        pytest.exit("NEO4J_TEST_URI is the configured database", returncode=2)
-    settings = Settings(
-        _env_file=None,
-        neo4j_uri=URI,
-        neo4j_user=os.environ.get("NEO4J_TEST_USER", "neo4j"),
-        neo4j_password=os.environ["NEO4J_TEST_PASSWORD"],
-        neo4j_database=os.environ.get("NEO4J_TEST_DATABASE", "neo4j"),
-        hst_secret_key=generate_key(),
-        hst_data_dir=tmp_path_factory.mktemp("demo-acceptance"),
-        analysis_engine="symbolic-v2",
-        analysis_timeout_s=CONNECTION_SECONDS,
-    )
-    driver = GraphDatabase.driver(URI, auth=(settings.neo4j_user, settings.neo4j_password))
-    with driver.session(database=settings.neo4j_database) as s:
-        dbmod.init_db(s)
-        _cleanup(s)
-        estate = DEMO / "estate-v3.yaml"
-        fixture_runs.publish(s, settings, load_fixture(estate), estate, new_run=True)
-    try:
-        reference = snapshot_reference(settings)
+    data_dir = tmp_path_factory.mktemp("demo-acceptance")
+    with published_demo(URI or "", data_dir, timeout_s=CONNECTION_SECONDS) as (settings, reference):
         deadline = time.monotonic() + MODULE_SECONDS
         measured: dict[str, tuple] = {}
         for key, request in _requests(reference).items():
             if time.monotonic() > deadline:
-                measured[key] = ("not-measured", (), None)
+                measured[key] = ("not-measured", (), None, ())
                 continue
             try:
                 measured[key] = _measure(settings, reference, request, CONNECTION_SECONDS)
             except Exception as exc:
-                measured[key] = ("error", (f"{type(exc).__name__}: {exc}"[:300],), None)
+                measured[key] = ("error", (f"{type(exc).__name__}: {exc}"[:300],), None, ())
         yield measured
-    finally:
-        with driver.session(database=settings.neo4j_database) as s:
-            _cleanup(s)
-        driver.close()
 
 
 def test_each_connection_of_the_demo_applications_has_an_expected_answer(answers):
@@ -166,6 +136,11 @@ def _found(key: str, verdict: str, gaps: tuple[str, ...]) -> tuple[str, object]:
 
 
 def test_each_connection_gets_its_expected_answer(answers):
-    found = {key: _found(key, verdict, gaps) for key, (verdict, gaps, _stop) in answers.items()}
-    stops = {key: stop for key, (_verdict, _gaps, stop) in answers.items() if stop}
-    assert found == EXPECTED, stops
+    found = {key: _found(key, verdict, gaps) for key, (verdict, gaps, _stop, _places) in answers.items()}
+    if found != EXPECTED:
+        lines = [
+            f"{key}: {verdict} {gaps} stop={stop} places={places}"
+            for key, (verdict, gaps, stop, places) in sorted(answers.items())
+            if found[key] != EXPECTED.get(key)
+        ]
+        pytest.fail("\n".join(lines))

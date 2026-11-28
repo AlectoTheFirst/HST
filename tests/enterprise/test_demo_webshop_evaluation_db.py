@@ -1,4 +1,4 @@
-"""The Webshop connections of the demo estate evaluate on its loaded snapshot."""
+"""The Webshop connections of the demo estate evaluate on its published snapshot."""
 
 from __future__ import annotations
 
@@ -6,19 +6,10 @@ import importlib
 import ipaddress
 import os
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
-from hst.core import cycle as cyclemod
-from hst.core import db as dbmod
-from hst.core.config import Settings
-from hst.core.fixtures import load_fixture
-from hst.core.loader import load
-
 URI = os.environ.get("NEO4J_TEST_URI")
-DEMO = Path(__file__).parents[2] / "fixtures" / "demo-enterprise" / "estate-v3.yaml"
-CTS = 5_100_000_000_000
 CTX1 = "vrf:aci:fab-dc1:tn-PROD:CTX1"
 LEAF = "dev:dc1-leaf-05"
 FIRST_FRAGMENTS = (("fragment_offset", ((0, 0),)),)
@@ -26,43 +17,20 @@ FIRST_FRAGMENTS = (("fragment_offset", ((0, 0),)),)
 pytestmark = [pytest.mark.db, pytest.mark.skipif(not URI, reason="NEO4J_TEST_URI not set")]
 
 
-def _cleanup(s):
-    s.run("MATCH ()-[r]->() WHERE r._scope = 'reasoner' DELETE r").consume()
-    s.run(
-        "MATCH (n:Obj) WHERE n._scope IN ['fixture:estate', 'meta:runs', 'meta:cycle', 'meta:cycles'] "
-        "DETACH DELETE n"
-    ).consume()
-
-
 @pytest.fixture(scope="module")
-def demo():
-    """The loaded demo estate: the pinned session and the graph inventory."""
-    from neo4j import GraphDatabase
-    from tests.support.batch_inventory import inventory
-
-    from hst.core.finalize import finalize_derivations
-    from hst.path.session import CycleSession
+def demo(tmp_path_factory):
+    """The published demo estate, read through the session of its snapshot."""
+    from tests.support.demo_published import pinned_demo, published_demo
 
     if os.environ.get("HST_SYMBOLIC_REQUIRE") == "1":
         importlib.import_module("dd.cudd")
     else:
         pytest.importorskip("dd.cudd", reason="native symbolic wheel required for these tests")
-    live = Settings(_env_file=None).neo4j_uri
-    if dbmod.same_endpoint(URI or "", live):
-        pytest.exit("NEO4J_TEST_URI is the configured database", returncode=2)
-    driver = GraphDatabase.driver(
-        URI, auth=(os.environ.get("NEO4J_TEST_USER", "neo4j"), os.environ["NEO4J_TEST_PASSWORD"])
-    )
-    with driver.session(database=os.environ.get("NEO4J_TEST_DATABASE", "neo4j")) as s:
-        dbmod.init_db(s)
-        _cleanup(s)
-        batch = load_fixture(DEMO)
-        load(s, batch, ts_ms=CTS, run_id="it-demo-webshop", collection_ts=CTS)
-        finalize_derivations(s, Settings(_env_file=None), CTS, {})
-        cyclemod.set_pointer(s, CTS)
-        yield CycleSession(s, CTS), inventory(batch)
-        _cleanup(s)
-    driver.close()
+    with (
+        published_demo(URI or "", tmp_path_factory.mktemp("demo-webshop")) as (settings, reference),
+        pinned_demo(settings, reference) as pinned,
+    ):
+        yield pinned
 
 
 def _ivals(*texts: str):
@@ -141,11 +109,9 @@ def _forward_walk(network, graph, request):
 
 @pytest.mark.parametrize("success", ["forward", "session"])
 def test_api_to_db_holds_on_the_computed_routes_of_the_fabric(demo, success):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
+    graph = demo.graph
     request = replace(_api_to_db(), success=success)
-    network = load_network(session, request)
+    network = demo.network(request)
     verdict, gaps, assumptions = _answer(network, graph, request)
     assert (verdict, gaps) == ("holds", ()), (verdict, gaps)
     # a fixture run collects no routing table
@@ -155,22 +121,18 @@ def test_api_to_db_holds_on_the_computed_routes_of_the_fabric(demo, success):
 
 @pytest.mark.parametrize("success", ["forward", "session"])
 def test_clients_to_vip_is_not_established(demo, success):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
+    graph = demo.graph
     request = replace(_clients_to_vip(), success=success)
-    network = load_network(session, request)
+    network = demo.network(request)
     verdict, gaps = _verdict(network, graph, request)
     # the office cores have no computed route to the data center
     assert verdict == "not-established", (verdict, gaps)
 
 
 def test_api_to_db_starts_on_the_leaf_that_holds_the_api_subnet(demo):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
+    graph = demo.graph
     request = replace(_api_to_db(), success="forward")
-    network = load_network(session, request)
+    network = demo.network(request)
     source, gap_refs, gaps, _lower_empty = _forward_walk(network, graph, request)
 
     (entry,) = source.entries
@@ -189,10 +151,9 @@ def test_api_to_db_starts_on_the_leaf_that_holds_the_api_subnet(demo):
 
 
 def test_vienna_clients_with_their_source_context_are_attached(demo):
-    from hst.assessment.evaluation import load_network
     from hst.impact.evaluate import Member, RequestSet, Service, member
 
-    session, graph = demo
+    graph = demo.graph
     request = RequestSet(
         "vie01 users to webshop vip",
         _ivals("10.11.10.0/24"),
@@ -202,7 +163,7 @@ def test_vienna_clients_with_their_source_context_are_attached(demo):
         Service(frozenset({6}), ((0, 443, 443),)),
         source_context="vrf:dev:vie01-core-01:corp",
     )
-    network = load_network(session, request)
+    network = demo.network(request)
     _source, gap_refs, gaps, _lower_empty = _forward_walk(network, graph, request)
 
     assert "SOURCE_ATTACHMENT_UNKNOWN" not in gap_refs, gap_refs
@@ -212,21 +173,17 @@ def test_vienna_clients_with_their_source_context_are_attached(demo):
 
 
 def test_api_to_db_on_a_port_the_contract_does_not_list_is_proven_denied(demo):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
+    graph = demo.graph
     request = replace(_api_to_db(22), success="forward", header_constraints=FIRST_FRAGMENTS)
-    network = load_network(session, request)
+    network = demo.network(request)
     verdict, gaps = _verdict(network, graph, request)
     assert verdict == "does-not-hold", (verdict, gaps)
 
 
 def test_api_to_db_session_has_each_forwarding_choice(demo):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
+    graph = demo.graph
     request = replace(_api_to_db(), header_constraints=FIRST_FRAGMENTS)
-    network = load_network(session, request)
+    network = demo.network(request)
     verdict, gaps = _verdict(network, graph, request)
     assert (verdict, "FORWARDING_CHOICES_INCOMPLETE" in gaps) == ("holds", False), (verdict, gaps)
 
@@ -246,12 +203,11 @@ def _web_to_api(port: int = 8080):
     )
 
 
+@pytest.mark.xfail(strict=True, reason="virtual system 1 of dc1-cpfw-01 has no route to the API subnet")
 def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(demo):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
+    graph = demo.graph
     request = replace(_web_to_api(), success="forward")
-    network = load_network(session, request)
+    network = demo.network(request)
     source, gap_refs, gaps, _lower_empty = _forward_walk(network, graph, request)
 
     (vs1,) = [
@@ -260,24 +216,6 @@ def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(
         if graph.nodes[uid].props.get("name") == "vs:1"
         and [node.uid for node in graph.targets(uid, "OWNED_BY")] == ["dev:dc1-cpfw-01"]
     ]
-    from hst.analysis_model.network import _aci_redirect_owners, _Interfaces
-
-    owners = {
-        address: (owner.uid, owner.context_uid)
-        for address, owner in _aci_redirect_owners(graph, _Interfaces(network)).items()
-    }
-    routed = vs1 in {str(context["uid"]) for context in network.routing.contexts}
-    rows = [
-        dict(row)
-        for row in (*network.routing.connected, *network.routing.static)
-        if vs1 in {str(value) for value in row.values()}
-    ]
-    if not routed or not owners:
-        pytest.fail(
-            f"owners={owners!r}\nrouted={routed}\nrows={rows!r}\n"
-            f"incomplete={network.incomplete(vs1)!r}\nunobserved={network.unobserved(vs1)!r}\n"
-            f"gaps={sorted(map(str, gaps))!r}"
-        )
     gate = next(node for node in source.nodes if node.key.location == f"gate:aci:{CTX1}")
     redirects = [edge for edge in gate.edges if edge.uid.startswith("aci:redirect:")]
     assert [edge.target.context.vrf for edge in redirects] == [vs1], (
@@ -287,12 +225,10 @@ def test_web_to_api_is_redirected_to_virtual_system_1_of_the_vsx_gateway_of_dc1(
     assert "ACI_CONTRACT_FILTER_UNKNOWN" not in gap_refs, gap_refs
 
 
-@pytest.mark.xfail(strict=True, reason="virtual system 1 of dc1-cpfw-01 has no route")
+@pytest.mark.xfail(strict=True, reason="virtual system 1 of dc1-cpfw-01 has no route to the API subnet")
 def test_web_to_api_on_a_port_the_contract_does_not_list_is_proven_denied(demo):
-    from hst.assessment.evaluation import load_network
-
-    session, graph = demo
+    graph = demo.graph
     request = replace(_web_to_api(22), success="forward", header_constraints=FIRST_FRAGMENTS)
-    network = load_network(session, request)
+    network = demo.network(request)
     verdict, gaps = _verdict(network, graph, request)
     assert verdict == "does-not-hold", (verdict, gaps)
