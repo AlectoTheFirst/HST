@@ -84,8 +84,12 @@ def test_a_model_the_cache_refuses_is_evaluated_from_memory(native, tmp_path, mo
         member("web"),
         Service(frozenset({6})),
     )
-    before = SimpleNamespace(gates=SimpleNamespace(), changes=None, verdict="permit")
-    after = SimpleNamespace(gates=SimpleNamespace(), changes=None, verdict="deny")
+    before = SimpleNamespace(
+        gates=SimpleNamespace(), changes=None, verdict="permit", routes=SimpleNamespace(rib=[])
+    )
+    after = SimpleNamespace(
+        gates=SimpleNamespace(), changes=None, verdict="deny", routes=SimpleNamespace(rib=[])
+    )
     cache = _cache(tmp_path)
     with (
         caplog.at_level(logging.WARNING, logger="hst.analysis_model.model_cache"),

@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import os
 import time
+import warnings
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,11 @@ DEMO = Path(__file__).parents[2] / "fixtures" / "demo-enterprise"
 CONNECTION_SECONDS = 60
 MODULE_SECONDS = 720
 
-pytestmark = [pytest.mark.db, pytest.mark.skipif(not URI, reason="NEO4J_TEST_URI not set")]
+pytestmark = [
+    pytest.mark.db,
+    pytest.mark.skipif(not URI, reason="NEO4J_TEST_URI not set"),
+    pytest.mark.filterwarnings("always::tests.enterprise.test_demo_acceptance_db.MeasuredAnswer"),
+]
 
 # The answer of each connection and 1 gap code of the answer. The gap is None for a decided answer.
 EXPECTED: dict[str, tuple[str, str | None]] = {
@@ -43,6 +48,10 @@ EXPECTED: dict[str, tuple[str, str | None]] = {
     "data-warehouse-production/etl-to-db": ("holds", None),
     "data-warehouse-production/reporting-to-db": ("does-not-hold", None),
 }
+
+
+class MeasuredAnswer(UserWarning):
+    """The measured answer of one connection, in the warnings summary of the run."""
 
 
 def _requests(reference: dict) -> dict[str, dict]:
@@ -121,6 +130,10 @@ def answers(tmp_path_factory):
                 measured[key] = _measure(settings, reference, request, CONNECTION_SECONDS)
             except Exception as exc:
                 measured[key] = ("error", (f"{type(exc).__name__}: {exc}"[:300],), None, ())
+        for key, (verdict, gaps, stop, places) in sorted(measured.items()):
+            warnings.warn(
+                f"{key}: {verdict} {gaps} stop={stop} places={places}", MeasuredAnswer, stacklevel=1
+            )
         yield measured
 
 

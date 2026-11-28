@@ -71,8 +71,12 @@ def test_compiled_assessment_reuses_models_and_serializes_before_manager_close(n
         }
 
     monkeypatch.setattr(engine, "normalize_request_network", normalize)
-    before = SimpleNamespace(gates=SimpleNamespace(), changes=None, verdict="permit")
-    after = SimpleNamespace(gates=SimpleNamespace(), changes=None, verdict="deny")
+    before = SimpleNamespace(
+        gates=SimpleNamespace(), changes=None, verdict="permit", routes=SimpleNamespace(rib=[])
+    )
+    after = SimpleNamespace(
+        gates=SimpleNamespace(), changes=None, verdict="deny", routes=SimpleNamespace(rib=[])
+    )
     with engine.SymbolicEvaluation(graph, "estate") as evaluator:
         result = evaluator.compare_networks(before, after, _request(), "possible")
         assert result["proven"]["loss"]["address_count_decimal"] == "2"
