@@ -1243,8 +1243,14 @@ def _single_owner_scope(graph: GraphInventory, owner: str, table: str) -> str | 
 def _on_link(next_hop: Any, egresses: tuple[Interface, ...], owners: tuple[Interface, ...]) -> bool:
     """True when the route has 1 egress interface, the next hop is inside a
     connected prefix of that interface, and each owner interface serves the
-    same prefix."""
+    same prefix. An owner interface with L2 segments that shares none with the
+    segments of the egress interface is on another link."""
     if len(egresses) != 1 or not owners or not next_hop:
+        return False
+    egress_segments = set(egresses[0].segments)
+    if egress_segments and any(
+        owner.segments and egress_segments.isdisjoint(owner.segments) for owner in owners
+    ):
         return False
     try:
         hop = ip_address(str(next_hop))
