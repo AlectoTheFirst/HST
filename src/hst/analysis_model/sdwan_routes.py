@@ -378,6 +378,14 @@ def _decode(value: bytes, af: int) -> int:
     return number & 0xFFFFFFFF if af == 4 else number
 
 
+def _network(prefix: Any) -> Any:
+    """The network of `prefix`, or None when it does not parse."""
+    try:
+        return ipaddress.ip_network(str(prefix), strict=False)
+    except ValueError:
+        return None
+
+
 def _cidrs(parts: Sequence[tuple[int, int, int]]) -> list[str]:
     """The CIDR cover of the address intervals `parts`."""
     found: list[str] = []
@@ -419,12 +427,19 @@ def boundary_rows(
     port: int | None = None,
     proto: str | None = None,
     src_port: int | None = None,
+    own: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]] | None:
     """The FIB rows of `context_uid` toward `destinations` that the forwarding
     boundary of `device_uid` decides, or None when the device has no boundary
     in the context. `observed` holds the observed rows of each context.
     `sources`, `port`, `proto` and `src_port` are the flow that the business
-    policy matches. A row holds the prefixes of `destinations`."""
+    policy matches. A row holds the prefixes of `destinations`.
+
+    `own` holds the rows of the table of the context. The longest of them that
+    covers `destinations` competes with the boundary, as in the tracer
+    (`path.trace._sdwan_candidates`). The boundary decides only when it has a
+    candidate and its decided prefix is longer. Otherwise the result is no
+    row, and the own rows route the destinations."""
     if not destinations:
         return []
     af = destinations[0][0]
@@ -442,6 +457,21 @@ def boundary_rows(
     if decided is None:
         return None
     routes, info = decided
+    own_lengths = [
+        network.prefixlen
+        for row in own
+        if (network := _network(row.get("prefix"))) is not None
+        and all(
+            part[0] == network.version
+            and int(network.network_address) <= part[1]
+            and part[2] <= int(network.broadcast_address)
+            for part in destinations
+        )
+    ]
+    if own_lengths:
+        overlay = _network(info.get("prefix"))
+        if not (routes and overlay is not None and overlay.prefixlen > max(own_lengths)):
+            return []
     segment = {"segment_id": info.get("segment_id"), "segment_name": info.get("segment_name")}
     base = {"context_uid": context_uid, "af": af, "source": SDWAN_SOURCE, "discard": None, "metric": 0}
     rows: list[dict[str, Any]] = []

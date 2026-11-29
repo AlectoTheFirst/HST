@@ -28,6 +28,7 @@ from hst.policy.ir import (
     Predicate,
     Unknown,
 )
+from hst.policy.sdwan import OPAQUE_SELECTION
 
 from . import vsx_topology
 from .checkpoint_graph import checkpoint_bound, checkpoint_policy, unknown_checkpoint_policy
@@ -1187,6 +1188,8 @@ def _discover(
             if id(row) in selected or not overlaps(row):
                 continue
             selected[id(row)] = row
+            if row.get("sdwan_context"):
+                pending.append(str(row["sdwan_context"]))
             next_hop = row.get("next_hop")
             pending.extend(
                 interface.context_uid for interface in interfaces.holding(next_hop) if interface.context_uid
@@ -1569,6 +1572,128 @@ def _entry_predicate(source: Predicate, member: Member) -> Predicate:
     return AllOf((source, _intervals("destination_address", member.addresses)))
 
 
+def _single(values: Any) -> int | None:
+    """The one value of the intervals `values`, or None when they hold more or none."""
+    if values and len(values) == 1 and values[0][-2] == values[0][-1]:
+        return int(values[0][-1])
+    return None
+
+
+def _boundary_rows(
+    network: Network,
+    graph: GraphInventory,
+    request: RequestSet,
+    af: int,
+    reply_scope: tuple[frozenset[str], tuple[tuple[int, int, int], ...]] | None,
+    rewrite_seeds: Sequence[tuple[int, int]],
+    own: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, list[dict[str, Any]]]:
+    """The FIB rows of each context whose device has a forwarding boundary
+    (`sdwan_routes.boundary_rows`), toward the destinations of the request or
+    of its reply. The rows are added to the rows of the context, `own`. A
+    context whose boundary is not found is no key of the result.
+
+    The business policy matches the flow of each member. For a reply the
+    flow is reversed, and the reply goes to the sources of the request."""
+    from .sdwan_routes import boundary_rows
+
+    devices = {
+        str(item["uid"]): str(item["device_uid"])
+        for item in network.routing.contexts
+        if item.get("device_uid")
+        and any(
+            "ForwardingBoundary" in node.labels
+            for node in graph.targets(str(item["device_uid"]), "HAS_BOUNDARY")
+        )
+    }
+    if not devices:
+        return {}
+    sources = tuple(part for part in request.sources if part[0] == af)
+    seeds = tuple((af, low, high) for low, high in rewrite_seeds)
+    flows: list[tuple[tuple[tuple[int, int, int], ...], tuple[tuple[int, int, int], ...], Any, bool]] = []
+    for item in request.members:
+        service = item.service or request.service
+        addresses = tuple(part for part in item.addresses if part[0] == af)
+        if reply_scope is not None:
+            flows.append((tuple(part for part in reply_scope[1] if part[0] == af), addresses, service, True))
+        else:
+            flows.append((addresses + seeds, sources, service, False))
+    decided: dict[str, list[dict[str, Any]]] = {}
+    for context_uid, device_uid in sorted(devices.items()):
+        rows: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for destinations, flow_sources, service, reply in flows:
+            proto = (
+                _single(tuple((0, value, value) for value in sorted(service.proto)))
+                if service.proto
+                else None
+            )
+            dport, sport = _single(service.dport), _single(service.sport)
+            found = boundary_rows(
+                graph,
+                network.routing.observed_rib,
+                context_uid,
+                device_uid,
+                destinations,
+                sources=flow_sources,
+                port=sport if reply else dport,
+                proto=str(proto) if proto is not None else None,
+                src_port=dport if reply else sport,
+                own=own.get(context_uid, ()),
+            )
+            if found is None:
+                break
+            for row in found:
+                rows.setdefault(
+                    tuple(
+                        row.get(field)
+                        for field in (
+                            "prefix",
+                            "next_hop",
+                            "interface",
+                            "sdwan_context",
+                            "sdwan_ingress",
+                            "sdwan_tunnel",
+                            "sdwan_unknown",
+                        )
+                    ),
+                    row,
+                )
+        else:
+            decided[context_uid] = list(rows.values())
+    return decided
+
+
+def _boundary_target(
+    row: Mapping[str, Any],
+    pre_keys: Mapping[tuple[str, str | None], StateKey],
+    key: StateKey,
+    context_uid: str,
+) -> tuple[StateKey, list[NodeSpec]]:
+    """The target of a FIB row that a forwarding boundary decides
+    (`sdwan_routes.boundary_rows`), and the nodes that the target adds.
+
+    A row to the table of a far edge goes to the routing state of that table,
+    entered by the far interface of the tunnel. A row that the boundary does
+    not decide, or whose far table is no state of the model, goes through an
+    edge with the unknown `OPAQUE_SELECTION` to an unknown terminal."""
+    prefix = str(row["prefix"])
+    far = row.get("sdwan_context")
+    if far and not row.get("sdwan_unknown"):
+        found = pre_keys.get((str(far), row.get("sdwan_ingress"))) or pre_keys.get((str(far), None))
+        if found is not None:
+            return found, []
+    tunnel = row.get("sdwan_tunnel") or ""
+    terminal = StateKey(
+        f"sdwan-boundary:{context_uid}:{prefix}:{tunnel}", key.context, stage="sdwan-boundary"
+    )
+    choice = StateKey(f"sdwan-choice:{context_uid}:{prefix}:{tunnel}", key.context)
+    opaque = Unknown(OPAQUE_SELECTION, context_uid, (str(tunnel or context_uid),))
+    return choice, [
+        NodeSpec(choice, (EdgeSpec("sdwan:opaque", terminal, opaque),)),
+        NodeSpec(terminal, terminal="unknown"),
+    ]
+
+
 def normalize_network(
     network: Network,
     graph: GraphInventory,
@@ -1619,6 +1744,12 @@ def normalize_network(
     all_rows = [row for row in result.rib if row.get("af") == af]
     has_vsx_transit = graph.has_vsx_transit()
     interfaces = _Interfaces(network)
+    decided: dict[str, list[dict[str, Any]]] = {}
+    if not _all_routes:
+        decided = _boundary_rows(
+            network, graph, request, af, _reply_scope, _rewrite_seeds, _by_context(all_rows)
+        )
+        all_rows.extend(row for rows in decided.values() for row in rows)
     all_by_context = _by_context(all_rows)
     transit_graph = graph if has_vsx_transit else None
     visited: set[str] = set()
@@ -1666,8 +1797,12 @@ def normalize_network(
         contexts.update(context_uid for context_uid in visited if context_uid in all_by_context)
     if request.source_context:
         contexts.add(request.source_context)
+    contexts.update(str(row["sdwan_context"]) for row in rows if row.get("sdwan_context"))
     rows_by_context = _by_context(rows)
     ingresses: dict[str, set[str | None]] = {context_uid: {None} for context_uid in contexts}
+    for row in rows:
+        if row.get("sdwan_context"):
+            ingresses[str(row["sdwan_context"])].add(row.get("sdwan_ingress"))
     for row in rows:
         for interface in interfaces.holding(row.get("next_hop")):
             if interface.context_uid:
@@ -1856,6 +1991,9 @@ def normalize_network(
             if row.get("discard"):
                 target = StateKey(f"terminal:discard:{context_uid}:{row['prefix']}", key.context)
                 nodes.append(NodeSpec(target, terminal="no_route"))
+            elif row.get("sdwan_context") or row.get("sdwan_unknown"):
+                target, boundary_nodes = _boundary_target(row, pre_keys, key, context_uid)
+                nodes.extend(boundary_nodes)
             else:
                 next_hop = row.get("next_hop")
                 owners, owner_scope = _next_hop_owners(
@@ -2257,7 +2395,11 @@ def normalize_network(
     model = project_sdwan(
         model,
         graph,
-        {uid: device for uid in routing_contexts if (device := _owning_device(routing_contexts, uid))},
+        {
+            uid: device
+            for uid in routing_contexts
+            if uid not in decided and (device := _owning_device(routing_contexts, uid))
+        },
     )
     return project_mtu(model, request.mtu, mtu_egresses, reply=_reply)
 

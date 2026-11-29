@@ -64,3 +64,53 @@ def test_a_context_without_a_boundary_has_no_boundary_rows():
     graph, observed = _setup()
 
     assert boundary_rows(graph, observed, "vrf:none", BR, _host("10.20.20.10")) is None
+
+
+def _overlay_network(observed):
+    from hst.impact.evaluate import Interface, Network
+    from hst.simul.rib import RibInput
+
+    from .test_network_compile import _Gates
+
+    contexts = [
+        {"uid": BR_CORP, "device_uid": BR, "platform": "velocloud-edge"},
+        {"uid": HUB_CORP, "device_uid": HUB, "platform": "velocloud-edge"},
+    ]
+    connected = [
+        {"context_uid": BR_CORP, "prefix": "10.10.10.0/24", "interface": "users"},
+        {"context_uid": HUB_CORP, "prefix": "10.20.20.0/24", "interface": "servers"},
+    ]
+    interfaces = (
+        Interface(BR, "if:br:users", "users", BR_CORP, ("10.10.10.0/24",), ("10.10.10.1",)),
+        Interface(HUB, "if:hub:servers", "servers", HUB_CORP, ("10.20.20.0/24",), ("10.20.20.1",)),
+    )
+    return Network(
+        RibInput(contexts=contexts, connected=connected, observed_rib=dict(observed)), interfaces, _Gates()
+    )
+
+
+def test_the_branch_routes_a_flow_to_the_hub_lan_into_the_table_of_the_hub():
+    from hst.analysis_model.network import normalize_network
+    from hst.impact.evaluate import Member, RequestSet, Service, member
+
+    graph, observed = _setup()
+    request = RequestSet(
+        "branch to hub",
+        tuple(_host("10.10.10.10")),
+        "hub",
+        (Member("hub-server", tuple(_host("10.20.20.10"))),),
+        member("hub-server"),
+        Service(frozenset({6}), ((0, 443, 443),)),
+        source_context=BR_CORP,
+    )
+
+    model = normalize_network(_overlay_network(observed), graph, request, request.members[0], "estate")
+
+    targets = {
+        edge.target.location
+        for node in model.nodes
+        if node.key.location.startswith(f"routing:{BR_CORP}:")
+        for edge in node.edges
+        if edge.uid.startswith(f"fib:{BR_CORP}:10.20.20.10/32")
+    }
+    assert targets and all(target.startswith(f"routing:{HUB_CORP}:ingress:") for target in targets)
