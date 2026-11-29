@@ -564,6 +564,17 @@ def _egress_scoped(graph: GraphInventory, context: ExecutionContext, ingress: st
     return False
 
 
+def _installed_on_instance(graph: GraphInventory, context: ExecutionContext, rulebase_uid: str) -> bool:
+    """True when the firewall instance of `context` has an installed ENFORCES
+    relation to the rulebase in the routing context of `context`."""
+    return any(
+        relation.start == context.firewall_instance
+        and relation.props.get("installed") is True
+        and relation.props.get("context_uid") in (None, "*", context.vrf)
+        for relation in graph.incoming.get((rulebase_uid, "ENFORCES"), ())
+    )
+
+
 def _state_admission(
     graph: GraphInventory, context: ExecutionContext, rulebases: tuple[str, ...], state: str
 ) -> Literal["permit", "deny", "unknown"] | None:
@@ -576,13 +587,24 @@ def _state_admission(
     every ruleset. It holds a VyOS state-policy or the fixed stateful
     behaviour of Check Point (state_policy_basis "vendor-default"). 2
     different recorded policies, or an entry without an action, give
-    "unknown". The context of a VSX virtual system gives None. A chassis-wide
-    policy is no evidence of the session handling of that context.
+    "unknown". The context of a VSX virtual system gives None unless each
+    rulebase holds the Check Point vendor state policy and is installed on
+    that virtual system (`_installed_on_instance`). A chassis-wide policy is
+    no evidence of the session handling of that context.
     """
     if state == "new":
         return None
     firewall = graph.nodes.get(context.firewall_instance)
-    if firewall is not None and "FirewallInstance" in firewall.labels:
+    if (
+        firewall is not None
+        and "FirewallInstance" in firewall.labels
+        and not all(
+            (node := graph.nodes.get(uid)) is not None
+            and node.props.get("state_policy_basis") == "vendor-default"
+            and _installed_on_instance(graph, context, uid)
+            for uid in rulebases
+        )
+    ):
         return None
     policies = {
         tuple(sorted(str(item) for item in node.props["global_state_policy"]))
