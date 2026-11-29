@@ -84,7 +84,7 @@ connections:
     protocol: tcp
     destination_ports:
       - 8080
-    success: round-trip
+    success: session
     destination_condition:
       kind: member
       member: webshop-api-01

@@ -3563,7 +3563,7 @@ def write_apps(est: Estate) -> dict[str, dict]:
         ],
         [
             conn("clients-to-vip", "Office clients to VIP", "office-clients", "frontend", 443, "webshop-vip"),
-            conn("web-to-api", "Web to API", "web", "api", 8080, "webshop-api-01", "round-trip"),
+            conn("web-to-api", "Web to API", "web", "api", 8080, "webshop-api-01"),
             conn("api-to-db", "API to database", "api", "db", 5432, "webshop-db-01"),
         ],
     )
@@ -3582,7 +3582,7 @@ def write_apps(est: Estate) -> dict[str, dict]:
             conn(
                 "clients-to-vip", "Finance clients to VIP", "office-clients", "frontend", 443, "payments-vip"
             ),
-            conn("web-to-api", "Web tier to API", "web", "api", 9443, "payments-api-01", "round-trip"),
+            conn("web-to-api", "Web tier to API", "web", "api", 9443, "payments-api-01"),
             conn("api-to-db", "API to Oracle", "api", "db", 1521, "payments-db-01"),
         ],
     )

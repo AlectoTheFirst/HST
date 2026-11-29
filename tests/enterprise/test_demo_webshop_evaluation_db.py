@@ -199,7 +199,7 @@ def _web_to_api(port: int = 8080):
         (Member("webshop-api-01", _ivals("10.1.11.11")),),
         member("webshop-api-01"),
         Service(frozenset({6}), ((0, port, port),)),
-        success="round-trip",
+        success="session",
     )
 
 
@@ -283,7 +283,7 @@ def test_web_to_api_forward_holds_through_virtual_system_1(demo):
         )
 
 
-def test_web_to_api_round_trip_holds_through_virtual_system_1(demo):
+def test_web_to_api_session_holds_through_virtual_system_1(demo):
     from hst.analysis_model.compile import compile_model
     from hst.analysis_model.network import normalize_request_network
     from hst.analysis_model.network_session import network_session_walk
@@ -308,6 +308,7 @@ def test_web_to_api_round_trip_holds_through_virtual_system_1(demo):
                 packets,
                 estate="demo",
                 request_id="webshop",
+                requires_state=True,
                 mode="possible",
             )
             stops = sorted(
