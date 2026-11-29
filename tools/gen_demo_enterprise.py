@@ -2192,6 +2192,8 @@ class Estate:
         API object as `checkpoint_envelope`, the package lists its layer (HAS_LAYER) and its
         installation targets, and each target gateway ENFORCES the layer. The package states
         the R81.20 releases, API 1.9 and a complete capture, so symbolic-v2 qualifies it."""
+        from hst.collectors.checkpoint import VENDOR_STATE_POLICY
+
         g, v = self.g, self.v
         code = dc["code"]
         g.sec(f"{code} Check Point policy")
@@ -2272,8 +2274,11 @@ class Estate:
             kind="access",
             vendor="checkpoint",
             default_action="drop",
+            default_action_unknown=False,
             match_context="device",
             configured_revision=f"{CP_REVISION[0]}|{CP_REVISION[1]}",
+            global_state_policy=list(VENDOR_STATE_POLICY),
+            state_policy_basis="vendor-default",
             checkpoint_envelope=envelope(
                 {
                     "uid": layer_api,
