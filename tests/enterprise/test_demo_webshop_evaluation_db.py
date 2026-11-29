@@ -281,3 +281,42 @@ def test_web_to_api_forward_holds_through_virtual_system_1(demo):
             f"verdict={verdict} gaps={gaps}\nreasons={reasons!r}\n"
             + "\n".join(f"incomplete {ctx}={network.incomplete(ctx)!r}" for ctx in contexts)
         )
+
+
+def test_web_to_api_round_trip_holds_through_virtual_system_1(demo):
+    from hst.analysis_model.compile import compile_model
+    from hst.analysis_model.network import normalize_request_network
+    from hst.analysis_model.network_session import network_session_walk
+    from hst.assessment.symbolic_evaluation import member_packets
+    from hst.symbolic import HeaderSchema, SymbolicManager
+
+    request = _web_to_api()
+    network = demo.network(request)
+    verdict, gaps = _verdict(network, demo.graph, request)
+    if verdict != "holds":
+        (target,) = request.members
+        source = normalize_request_network(network, demo.graph, request, "demo")[target.name]
+        with SymbolicManager(HeaderSchema.ipv4()) as manager:
+            packets = member_packets(manager, request, target)
+            session = network_session_walk(
+                network,
+                demo.graph,
+                request,
+                target,
+                manager,
+                compile_model(source, manager, packets.known_fields),
+                packets,
+                estate="demo",
+                request_id="webshop",
+                mode="possible",
+            )
+            stops = sorted(
+                {
+                    (leg, reach.outcome, reach.state.location, reach.state.stage)
+                    for leg, result in (("forward", session.forward), ("reply", session.reply))
+                    for choice in result.by_choice
+                    for reach in choice.terminal_reaches
+                    if reach.outcome != "permit"
+                }
+            )
+        pytest.fail(f"verdict={verdict} gaps={gaps}\n" + "\n".join(map(repr, stops)))
