@@ -777,6 +777,52 @@ def rank_candidates(
     return [], f"{lead}no tunnel carries this segment"
 
 
+class SessionFacts:
+    """The facts of a forwarding boundary, read from the pinned session with
+    the queries of this module. `analysis_model.sdwan_routes.GraphFacts` reads
+    the same facts from a graph inventory."""
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+
+    def boundary(self, dev_uid: str, vrf_uid: str) -> dict[str, Any] | None:
+        return read_boundary(self.session, dev_uid, vrf_uid)
+
+    def statics(self, boundary_uid: str, dev_uid: str) -> list[dict[str, Any]]:
+        return _path._read(self.session, _STATIC_ROUTES_QUERY, boundary=boundary_uid, dev=dev_uid)
+
+    def tunnels(self, dev_uid: str, segment_uid: str) -> list[dict[str, Any]]:
+        return _path._read(self.session, _CANDIDATE_TUNNELS_QUERY, dev=dev_uid, seg=segment_uid)
+
+    def neighbors(self, dev_uid: str, vrf_uid: str) -> list[dict[str, Any]]:
+        return _path._read(self.session, _BGP_NEIGHBORS_QUERY, dev=dev_uid, vrf=vrf_uid)
+
+    def rules(self, dev_uid: str, segment_id: str, segment_name: Any) -> list[dict[str, Any]]:
+        return [
+            r["rule"]
+            for r in _path._read(
+                self.session,
+                _POLICY_RULES_QUERY,
+                dev=dev_uid,
+                segment_id=segment_id,
+                segment_name=segment_name,
+            )
+        ]
+
+    def far_prefixes(self, devs: list[str], segment_id: str, segment_name: Any) -> list[dict[str, Any]]:
+        return _path._read(
+            self.session, _FAR_PREFIXES_QUERY, devs=devs, segment_id=segment_id, segment_name=segment_name
+        )
+
+    def direct(self, dev_uid: str, segment_id: str) -> list[dict[str, Any]]:
+        return _path._read(self.session, _DIRECT_EXITS_QUERY, dev=dev_uid, segment_id=segment_id)
+
+    def far_tables(self, devs: list[str], segment_id: str, segment_name: Any) -> list[dict[str, Any]]:
+        return _path._read(
+            self.session, _FAR_TABLES_QUERY, devs=devs, segment_id=segment_id, segment_name=segment_name
+        )
+
+
 def candidate_routes(
     session: Any,
     gw: dict[str, Any],
@@ -795,7 +841,39 @@ def candidate_routes(
     `rib` is the trace's side store with the Overlay Flow Control rows.
     `src_part`, `port`, `proto` and `src_port` are the flow the business
     policy matches. The DSCP comes from `flow_dscp`."""
-    boundary = read_boundary(session, gw["dev_uid"], vrf_uid)
+    if not vrf_uid:
+        return None
+    return boundary_routes(
+        SessionFacts(session),
+        gw["dev_uid"],
+        vrf_uid,
+        dst_part,
+        rib,
+        src_part=src_part,
+        port=port,
+        proto=proto,
+        src_port=src_port,
+        dscp=_DSCP.get(),
+    )
+
+
+def boundary_routes(
+    facts: Any,
+    dev_uid: str,
+    vrf_uid: str,
+    dst_part: list[tuple[int, int, int]],
+    rib: Any | None = None,
+    *,
+    src_part: list[tuple[int, int, int]] | None = None,
+    port: Any = None,
+    proto: Any = None,
+    src_port: Any = None,
+    dscp: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
+    """The route rows of `candidate_routes`, from the boundary facts that
+    `facts` reads (`SessionFacts`). `dscp` is the DSCP of the flow, or None
+    when the flow states none."""
+    boundary = facts.boundary(dev_uid, vrf_uid)
     if boundary is None:
         return None
     hub = boundary.get("role") == "hub"
@@ -803,7 +881,6 @@ def candidate_routes(
         "segment_id": str(boundary.get("segment_id") or ""),
         "segment_name": boundary.get("segment_name"),
     }
-    dscp = _DSCP.get()
     flow = {
         "af": dst_part[0][0] if dst_part else 4,
         "src": src_part or [],
@@ -814,47 +891,17 @@ def candidate_routes(
         "dscp": 0 if dscp is None else dscp,
         "dscp_stated": dscp is not None,
     }
-    statics = _path._read(session, _STATIC_ROUTES_QUERY, boundary=boundary["boundary_uid"], dev=gw["dev_uid"])
-    tunnels = _one_row_per_tunnel(
-        _path._read(session, _CANDIDATE_TUNNELS_QUERY, dev=gw["dev_uid"], seg=boundary["segment_uid"])
-    )
-    neighbors = _path._read(session, _BGP_NEIGHBORS_QUERY, dev=gw["dev_uid"], vrf=vrf_uid)
+    statics = facts.statics(boundary["boundary_uid"], dev_uid)
+    tunnels = _one_row_per_tunnel(facts.tunnels(dev_uid, boundary["segment_uid"]))
+    neighbors = facts.neighbors(dev_uid, vrf_uid)
     # The branch rules apply on a hub only when no static route covers the
     # destination and the segment has no BGP neighbor.
     as_edge = not hub or not (_static_cover(statics, dst_part) or neighbors)
-    rules = (
-        [r["rule"] for r in _path._read(session, _POLICY_RULES_QUERY, dev=gw["dev_uid"], **segment)]
-        if as_edge
-        else []
-    )
+    rules = facts.rules(dev_uid, **segment) if as_edge else []
     far_devs = sorted({str(t["far_dev"]) for t in tunnels if t.get("far_dev")})
-    far_prefixes = (
-        _path._read(
-            session,
-            _FAR_PREFIXES_QUERY,
-            devs=far_devs,
-            segment_id=str(boundary.get("segment_id") or ""),
-            segment_name=boundary.get("segment_name"),
-        )
-        if far_devs
-        else []
-    )
-    direct = (
-        _path._read(session, _DIRECT_EXITS_QUERY, dev=gw["dev_uid"], segment_id=segment["segment_id"])
-        if as_edge
-        else []
-    )
-    far_tables = (
-        _path._read(
-            session,
-            _FAR_TABLES_QUERY,
-            devs=far_devs,
-            segment_id=str(boundary.get("segment_id") or ""),
-            segment_name=boundary.get("segment_name"),
-        )
-        if far_devs and rib is not None
-        else []
-    )
+    far_prefixes = facts.far_prefixes(far_devs, **segment) if far_devs else []
+    direct = facts.direct(dev_uid, segment["segment_id"]) if as_edge else []
+    far_tables = facts.far_tables(far_devs, **segment) if far_devs and rib is not None else []
     report: dict[str, Any] = {}
     chosen, why = rank_candidates(
         tunnels,
@@ -970,6 +1017,8 @@ def candidate_routes(
                         "link_kind": row.get("link_kind"),
                         "link_name": row.get("link_name"),
                         "far_kind": row.get("far_kind"),
+                        "far_uid": row.get("far_uid"),
+                        "far_dev": row.get("far_dev"),
                         "far_dev_name": row.get("far_dev_name"),
                         "far_role": row.get("far_role"),
                         "state": row.get("state"),
