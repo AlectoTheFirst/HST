@@ -114,3 +114,97 @@ def test_the_branch_routes_a_flow_to_the_hub_lan_into_the_table_of_the_hub():
         if edge.uid.startswith(f"fib:{BR_CORP}:10.20.20.10/32")
     }
     assert targets and all(target.startswith(f"routing:{HUB_CORP}:ingress:") for target in targets)
+
+
+def _decided(monkeypatch, routes, prefix=None):
+    from hst.analysis_model import sdwan_routes
+
+    info = {"why": "the rules decide", "segment_id": "1", "segment_name": "corp", "prefix": prefix}
+    monkeypatch.setattr(sdwan_routes, "boundary_routes", lambda *args, **kwargs: (routes, info))
+
+
+def _tunnel(uid, far_dev, far_kind="IpAddress"):
+    return {
+        "kind": "SDWAN_TUNNEL",
+        "tunnel_uid": uid,
+        "sdwan": {
+            "tunnel_uid": uid,
+            "tunnel_name": uid,
+            "far_dev": far_dev,
+            "far_kind": far_kind,
+            "far_uid": None,
+        },
+    }
+
+
+def test_a_boundary_with_no_candidate_gives_an_undecided_row(monkeypatch):
+    graph, observed = _setup()
+    _decided(monkeypatch, [])
+
+    (row,) = boundary_rows(graph, observed, BR_CORP, BR, _host("10.20.20.10"))
+
+    assert row["sdwan_unknown"] == "the rules decide" and not row.get("sdwan_context")
+
+
+def test_a_tunnel_to_a_cloud_gateway_gives_an_undecided_row(monkeypatch):
+    graph, observed = _setup()
+    _decided(monkeypatch, [_tunnel("tun:gw", None, "SdwanGateway")])
+
+    (row,) = boundary_rows(graph, observed, BR_CORP, BR, _host("8.8.8.8"))
+
+    assert row["sdwan_unknown"] and row["sdwan_tunnel"] == "tun:gw"
+
+
+def test_an_undecided_rule_with_another_action_gives_a_second_row_for_the_prefix(monkeypatch):
+    graph, observed = _setup()
+    direct = {"kind": "SDWAN_DIRECT", "next_hop": "198.51.100.1", "egress_name": "GE2", "next_hop_vrf": None}
+    _decided(monkeypatch, [_tunnel("tun:hub", HUB), direct])
+
+    rows = boundary_rows(graph, observed, BR_CORP, BR, _host("8.8.8.8"))
+
+    assert {row["prefix"] for row in rows} == {"8.8.8.8/32"}
+    assert sorted((row.get("sdwan_context"), row.get("next_hop")) for row in rows) == sorted(
+        [(HUB_CORP, None), (None, "198.51.100.1")]
+    )
+
+
+def test_an_own_route_that_is_as_long_as_the_decided_prefix_routes_the_destination(monkeypatch):
+    graph, observed = _setup()
+    _decided(monkeypatch, [_tunnel("tun:hub", HUB)], prefix="10.20.20.0/24")
+    own = [{"prefix": "10.20.0.0/16"}]
+
+    assert boundary_rows(graph, observed, BR_CORP, BR, _host("10.20.20.10"), own=own)
+    assert (
+        boundary_rows(graph, observed, BR_CORP, BR, _host("10.20.20.10"), own=[{"prefix": "10.20.20.0/24"}])
+        == []
+    )
+
+
+def test_a_changed_network_has_no_boundary_rows():
+    from dataclasses import replace
+
+    from hst.analysis_model.network import _boundary_rows
+    from hst.impact.evaluate import Member, RequestSet, member
+
+    graph, observed = _setup()
+    network = _overlay_network(observed)
+    request = RequestSet(
+        "branch to hub",
+        tuple(_host("10.10.10.10")),
+        "hub",
+        (Member("hub-server", tuple(_host("10.20.20.10"))),),
+        member("hub-server"),
+        source_context=BR_CORP,
+    )
+
+    assert _boundary_rows(network, graph, request, 4, None, (), {})
+    assert _boundary_rows(replace(network, baseline=network), graph, request, 4, None, (), {}) == {}
+
+
+def test_the_assumptions_name_the_contexts_of_the_tunnel_hops():
+    from hst.assessment.symbolic_evaluation import sdwan_assumptions
+
+    tunnels, cost = sdwan_assumptions({BR_CORP})
+
+    assert tunnels.startswith(f"SDWAN_TUNNELS: the configured tunnels of {BR_CORP} ")
+    assert cost.startswith("SDWAN_EXIT_COST: ")

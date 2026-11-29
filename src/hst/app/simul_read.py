@@ -1482,6 +1482,10 @@ class _Evidence:
                         required[str(row["context_uid"])].update(holders.get(router, ()))
 
         if self.rib_source is not None:
+            # The rules of a forwarding boundary read the Overlay Flow Control
+            # rows of the other edges of its segment (`sdwan_routes.RibTables`).
+            for row in pathmod._read(self.session, _SEGMENT_PEER_TABLES, vrfs=sorted(scope - self.rib_read)):
+                self.required[str(row["peer_uid"])].add(str(row["context_uid"]))
             for uid in sorted(scope - self.rib_read):
                 self.rib_read.add(uid)
                 device_uid = self.device(uid)
@@ -1503,6 +1507,23 @@ class _Evidence:
                     if row.get("next_hop_context_uid"):
                         required[str(row["next_hop_context_uid"])].add(uid)
         return {target: sources for target, sources in required.items() if target not in scope}
+
+
+# The tables of the other VeloCloud edges with the name of a context whose
+# device has a forwarding boundary. The Overlay Flow Control rows of a far edge
+# are in its own table (`collectors.velocloud.rib_rows`).
+_SEGMENT_PEER_TABLES = """
+MATCH (v:VrfInstance)-[ob:OWNED_BY]->(d:Device)-[hb:HAS_BOUNDARY]->(fb:ForwardingBoundary)
+WHERE v.uid IN $vrfs AND v:Obj AND v.collection_ts = $snap AND d.collection_ts = $snap
+  AND fb.collection_ts = $snap AND ob._retired_at IS NULL AND hb._retired_at IS NULL
+  AND NOT d:Retired AND NOT fb:Retired
+WITH DISTINCT v
+MATCH (peer:VrfInstance)-[pob:OWNED_BY]->(pd:Device)
+WHERE peer:Obj AND peer.collection_ts = $snap AND pd.collection_ts = $snap
+  AND pob._retired_at IS NULL AND NOT pd:Retired AND NOT peer:Retired
+  AND pd.platform = 'velocloud-edge' AND peer.name = v.name AND peer.uid <> v.uid
+RETURN v.uid AS context_uid, peer.uid AS peer_uid
+ORDER BY context_uid, peer_uid"""
 
 
 def read_rib_input(

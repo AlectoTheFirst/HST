@@ -239,6 +239,7 @@ class _Graph:
             "_POLICIES",
             "_ORIGIN_POLICIES",
             "_ROUTE_NEXT_HOP_CONTEXTS",
+            "_SEGMENT_PEER_TABLES",
             "_PBR_DEPENDENCIES",
             "_PBR_BINDINGS",
             "_ACCESS_DEFAULTS",

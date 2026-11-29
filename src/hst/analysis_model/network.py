@@ -45,6 +45,7 @@ from .graph import GraphInventory
 from .model import ChoiceAssignment, EdgeSpec, EntrySpec, ExitRecord, ModelInput, NodeSpec, StateKey
 from .mtu_gate import project_mtu
 from .sdwan_gate import project_sdwan
+from .sdwan_routes import SDWAN_HOP
 from .temporal import refs_for_context
 
 MAX_JOINT_CHOICES = 1024
@@ -1594,9 +1595,17 @@ def _boundary_rows(
     context whose boundary is not found is no key of the result.
 
     The business policy matches the flow of each member. For a reply the
-    flow is reversed, and the reply goes to the sources of the request."""
+    flow is reversed, and the reply goes to the sources of the request.
+
+    A network whose routing is not the observed state (a failure scenario, a
+    model edit, a changed routing input) has no boundary rows
+    (`Network._routing_as_observed`). The boundary reads its tunnels and
+    links from the graph, and a change does not reach them. The boundary of
+    such a network stays opaque (`project_sdwan`)."""
     from .sdwan_routes import boundary_rows
 
+    if not network._routing_as_observed:
+        return {}
     devices = {
         str(item["uid"]): str(item["device_uid"])
         for item in network.routing.contexts
@@ -1618,47 +1627,45 @@ def _boundary_rows(
             flows.append((tuple(part for part in reply_scope[1] if part[0] == af), addresses, service, True))
         else:
             flows.append((addresses + seeds, sources, service, False))
+    keys = (
+        "prefix",
+        "next_hop",
+        "interface",
+        "sdwan_context",
+        "sdwan_ingress",
+        "sdwan_tunnel",
+        "sdwan_unknown",
+    )
     decided: dict[str, list[dict[str, Any]]] = {}
     for context_uid, device_uid in sorted(devices.items()):
         rows: dict[tuple[Any, ...], dict[str, Any]] = {}
+        found = True
         for destinations, flow_sources, service, reply in flows:
-            proto = (
-                _single(tuple((0, value, value) for value in sorted(service.proto)))
-                if service.proto
-                else None
-            )
+            protocols = sorted(service.proto or ())
+            proto = str(protocols[0]) if len(protocols) == 1 else None
             dport, sport = _single(service.dport), _single(service.sport)
-            found = boundary_rows(
-                graph,
-                network.routing.observed_rib,
-                context_uid,
-                device_uid,
-                destinations,
-                sources=flow_sources,
-                port=sport if reply else dport,
-                proto=str(proto) if proto is not None else None,
-                src_port=dport if reply else sport,
-                own=own.get(context_uid, ()),
-            )
-            if found is None:
-                break
-            for row in found:
-                rows.setdefault(
-                    tuple(
-                        row.get(field)
-                        for field in (
-                            "prefix",
-                            "next_hop",
-                            "interface",
-                            "sdwan_context",
-                            "sdwan_ingress",
-                            "sdwan_tunnel",
-                            "sdwan_unknown",
-                        )
-                    ),
-                    row,
+            # The rules decide each destination interval on its own.
+            for destination in destinations:
+                part = boundary_rows(
+                    graph,
+                    network.routing.observed_rib,
+                    context_uid,
+                    device_uid,
+                    (destination,),
+                    sources=flow_sources,
+                    port=sport if reply else dport,
+                    proto=proto,
+                    src_port=dport if reply else sport,
+                    own=own.get(context_uid, ()),
                 )
-        else:
+                if part is None:
+                    found = False
+                    break
+                for row in part:
+                    rows.setdefault(tuple(row.get(field) for field in keys), row)
+            if not found:
+                break
+        if found:
             decided[context_uid] = list(rows.values())
     return decided
 
@@ -1672,17 +1679,19 @@ def _boundary_target(
     """The target of a FIB row that a forwarding boundary decides
     (`sdwan_routes.boundary_rows`), and the nodes that the target adds.
 
-    A row to the table of a far edge goes to the routing state of that table,
-    entered by the far interface of the tunnel. A row that the boundary does
+    A row to the table of a far edge goes through a node of location
+    `SDWAN_HOP` to the routing state of that table, entered by the far
+    interface of the tunnel. A row that the boundary does
     not decide, or whose far table is no state of the model, goes through an
     edge with the unknown `OPAQUE_SELECTION` to an unknown terminal."""
     prefix = str(row["prefix"])
     far = row.get("sdwan_context")
+    tunnel = row.get("sdwan_tunnel") or ""
     if far and not row.get("sdwan_unknown"):
         found = pre_keys.get((str(far), row.get("sdwan_ingress"))) or pre_keys.get((str(far), None))
         if found is not None:
-            return found, []
-    tunnel = row.get("sdwan_tunnel") or ""
+            hop = StateKey(f"{SDWAN_HOP}{context_uid}:{prefix}:{tunnel}", key.context)
+            return hop, [NodeSpec(hop, (EdgeSpec("sdwan:tunnel", found),))]
     terminal = StateKey(
         f"sdwan-boundary:{context_uid}:{prefix}:{tunnel}", key.context, stage="sdwan-boundary"
     )

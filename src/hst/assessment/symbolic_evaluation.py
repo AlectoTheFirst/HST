@@ -26,6 +26,7 @@ from hst.analysis_model.incremental import ModelDependencyState, plan_model_incr
 from hst.analysis_model.model import ModelInput, semantic_fingerprint
 from hst.analysis_model.model_cache import CompiledModelCache
 from hst.analysis_model.network import ROUTE_NOT_OBSERVED, normalize_request_network
+from hst.analysis_model.sdwan_routes import SDWAN_HOP
 from hst.assessment.result_artifacts import MAX_ARTIFACT_BYTES, ResultArtifactStore
 from hst.assessment.symbolic_results import (
     SymbolicAnswer,
@@ -110,23 +111,38 @@ def table_route_contexts(network: Network) -> frozenset[str]:
     )
 
 
+def sdwan_assumptions(contexts: Iterable[str]) -> tuple[str, str]:
+    """The entries of `SymbolicAnswer.assumptions` for the forwarding contexts whose
+    tunnel hops a forwarding boundary decides (`sdwan_routes.SDWAN_HOP`)."""
+    named = ", ".join(sorted(contexts))
+    return (
+        f"SDWAN_TUNNELS: the configured tunnels of {named} are up; HST collects no tunnel state",
+        "SDWAN_EXIT_COST: the cost of an Overlay Flow Control exit orders the preference "
+        f"of the exits of {named}",
+    )
+
+
 def answer_assumptions(
     manager: SymbolicManager,
     request: RequestSet,
     computed_routes: Iterable[str] = (),
     table_routes: Iterable[str] = (),
+    sdwan: Iterable[str] = (),
 ) -> tuple[str, ...]:
     """What an answer to the request assumes beyond the evidence. `computed_routes`
-    holds the forwarding contexts of `computed_routes_assumption`, and `table_routes`
-    the forwarding contexts of `table_routes_assumption`."""
+    holds the forwarding contexts of `computed_routes_assumption`, `table_routes`
+    the forwarding contexts of `table_routes_assumption`, and `sdwan` the
+    forwarding contexts of `sdwan_assumptions`."""
     assumed = any(initial_fragments_assumed(manager, request, member) for member in request.members)
     contexts = sorted(set(computed_routes))
     tables = sorted(set(table_routes))
+    boundaries = sorted(set(sdwan))
     return (
         SPREAD_ASSUMPTION,
         *((INITIAL_FRAGMENTS_ASSUMPTION,) if assumed else ()),
         *((computed_routes_assumption(contexts),) if contexts else ()),
         *((table_routes_assumption(tables),) if tables else ()),
+        *(sdwan_assumptions(boundaries) if boundaries else ()),
     )
 
 
@@ -187,6 +203,7 @@ class SymbolicEvaluation:
         # context of those models.
         self._computed_routes: set[str] = set()
         self._model_contexts: set[str] = set()
+        self._sdwan_contexts: set[str] = set()
         self._models: dict[tuple[int, str, frozenset[str]], AnalysisModel] = {}
         self._closed = False
         self.compile_seconds = 0.0
@@ -232,6 +249,9 @@ class SymbolicEvaluation:
             if node.key.location.startswith(ROUTE_NOT_OBSERVED)
         )
         self._model_contexts.update(str(node.key.context.vrf) for node in source.nodes)
+        self._sdwan_contexts.update(
+            str(node.key.context.vrf) for node in source.nodes if node.key.location.startswith(SDWAN_HOP)
+        )
         key = id(manager), semantic_fingerprint(source), known_fields
         model = self._models.get(key)
         if model is None:
@@ -345,6 +365,7 @@ class SymbolicEvaluation:
         results = {}
         self._computed_routes = set()
         self._model_contexts = set()
+        self._sdwan_contexts = set()
         for member in request.members:
             self._check()
             packets = member_packets(manager, request, member)
@@ -384,7 +405,10 @@ class SymbolicEvaluation:
         answer = aggregate(request, results, mode=cast(ChoiceMode, mode), choice_mode=cast(ChoiceMode, mode))
         tables = table_route_contexts(network) & self._model_contexts
         answer = replace(
-            answer, assumptions=answer_assumptions(manager, request, self._computed_routes, tables)
+            answer,
+            assumptions=answer_assumptions(
+                manager, request, self._computed_routes, tables, self._sdwan_contexts
+            ),
         )
         return replace(answer, evidence=selected_evidence)
 

@@ -29,6 +29,8 @@ from .graph import GraphInventory, GraphNode
 
 # The `source` of a FIB row that a forwarding boundary decides.
 SDWAN_SOURCE = "sdwan-boundary"
+# The location prefix of the node of a tunnel hop that a boundary decides.
+SDWAN_HOP = "sdwan-hop:"
 
 
 def _first(nodes: Sequence[GraphNode], label: str) -> GraphNode | None:
