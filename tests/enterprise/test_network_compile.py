@@ -560,3 +560,30 @@ def test_a_single_next_hop_owner_without_shared_evidence_is_followed_undecided()
         note = next(node for node in model.nodes if node.key.location == target)
         assert note.complete is False
         assert {edge.target.location for edge in note.edges} == {"routing:c3:ingress:if:r3:wan"}
+
+
+def _on_link_owner(served: str):
+    """`_single_owner` with the route out of wan, and r3 wan serving `served`."""
+    network, request = _single_owner()
+    interfaces = tuple(
+        replace(item, prefixes=(served,)) if item.uid == "if:r3:wan" else item for item in network.interfaces
+    )
+    routing = replace(network.routing, static=[{**network.routing.static[0], "interface": "wan"}])
+    return replace(network, routing=routing, interfaces=interfaces), request
+
+
+def test_a_next_hop_owner_on_the_link_of_the_egress_interface_is_followed():
+    network, request = _on_link_owner("192.0.2.0/24")
+    for graph in (_contexts_graph(c1=True, c3="RED"), _contexts_graph(c1="BLUE", c3="RED"), _graph()):
+        model = normalize_network(network, graph, request, request.members[0], "estate")
+
+        assert _fib_targets(model) == {"routing:c3:ingress:if:r3:wan"}
+
+
+def test_a_next_hop_owner_that_serves_another_subnet_keeps_the_scope_check():
+    network, request = _on_link_owner("192.0.2.0/25")
+    model = normalize_network(
+        network, _contexts_graph(c1="BLUE", c3="RED"), request, request.members[0], "estate"
+    )
+
+    assert _fib_targets(model) == {"terminal:next-hop-owner-foreign-context:c1:203.0.113.0/24"}

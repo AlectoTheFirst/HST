@@ -1240,11 +1240,46 @@ def _single_owner_scope(graph: GraphInventory, owner: str, table: str) -> str | 
     return "next-hop-owner-unshared-context"
 
 
+def _on_link(next_hop: Any, egresses: tuple[Interface, ...], owners: tuple[Interface, ...]) -> bool:
+    """True when the route has 1 egress interface, the next hop is inside a
+    connected prefix of that interface, and each owner interface serves the
+    same prefix."""
+    if len(egresses) != 1 or not owners or not next_hop:
+        return False
+    try:
+        hop = ip_address(str(next_hop))
+    except ValueError:
+        return False
+    served = [_networks(owner.prefixes) for owner in owners]
+    return any(
+        hop.version == subnet.version and hop in subnet and all(subnet in nets for nets in served)
+        for subnet in _networks(egresses[0].prefixes)
+    )
+
+
+def _networks(prefixes: Iterable[str]) -> set[Any]:
+    """The parsed networks of `prefixes`. A prefix that does not parse is left out."""
+    found = set()
+    for prefix in prefixes:
+        try:
+            found.add(ip_network(prefix, strict=False))
+        except ValueError:
+            continue
+    return found
+
+
 def _next_hop_owners(
-    graph: GraphInventory, owners: tuple[Interface, ...], row: Mapping[str, Any], context_uid: str
+    graph: GraphInventory,
+    owners: tuple[Interface, ...],
+    row: Mapping[str, Any],
+    context_uid: str,
+    egresses: tuple[Interface, ...] = (),
 ) -> tuple[tuple[Interface, ...], str | None]:
     """Return the owners of the next hop of a route and the scope reason of a
     single owner (`_single_owner_scope`).
+
+    A single owning context is accepted with no scope reason when the next
+    hop is on the link of the egress interface of the route (`_on_link`).
 
     When several contexts own the address, the tracer's ladder narrows the
     owners (`path.gates.routing._next_hop_device`). The route resolves its
@@ -1258,7 +1293,9 @@ def _next_hop_owners(
     contexts = {owner.context_uid for owner in owners}
     if len(contexts) == 1:
         (owner_context,) = contexts
-        return owners, (_single_owner_scope(graph, str(owner_context), table) if owner_context else None)
+        if not owner_context or _on_link(row.get("next_hop"), egresses, owners):
+            return owners, None
+        return owners, _single_owner_scope(graph, str(owner_context), table)
     if not contexts:
         return owners, None
     domain = _declared_domain(graph, table)
@@ -1793,7 +1830,9 @@ def normalize_network(
                 nodes.append(NodeSpec(target, terminal="no_route"))
             else:
                 next_hop = row.get("next_hop")
-                owners, owner_scope = _next_hop_owners(graph, interfaces.holding(next_hop), row, context_uid)
+                owners, owner_scope = _next_hop_owners(
+                    graph, interfaces.holding(next_hop), row, context_uid, egresses
+                )
                 transit, crossings, transit_gap = (
                     vsx_topology.resolve(graph, egresses[0].uid, str(next_hop) if next_hop else None)
                     if len(egresses) == 1

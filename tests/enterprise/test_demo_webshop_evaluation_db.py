@@ -253,9 +253,6 @@ def test_the_office_clients_attach_to_the_active_hsrp_core_of_each_office(demo):
     ]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="the next hop of virtual system 1 is in a context with no shared routing domain"
-)
 def test_web_to_api_forward_holds_through_virtual_system_1(demo):
     from hst.analysis_model.compile import compile_model
     from hst.analysis_model.network import normalize_request_network
