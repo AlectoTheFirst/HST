@@ -1,6 +1,6 @@
 # tools/run_enterprise_remote.py builds one target per check on the BuildKit builder.
 # No target writes an image.
-FROM python:3.14-slim@sha256:ce40764625a4ff50df3548277632e7f96c4e77fe75fa848aae9885476e7df5a4 AS symbolic-build
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS symbolic-build
 WORKDIR /build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential make patch \
@@ -9,7 +9,7 @@ COPY tools/build_symbolic_wheels.py tools/build_symbolic_wheels.py
 COPY third_party/symbolic/ third_party/symbolic/
 RUN python tools/build_symbolic_wheels.py --work-dir /tmp/hst-symbolic-build --out-dir /wheelhouse
 
-FROM python:3.14-slim@sha256:ce40764625a4ff50df3548277632e7f96c4e77fe75fa848aae9885476e7df5a4 AS test-base
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS test-base
 WORKDIR /work
 ARG HST_CONTEXT_ID
 COPY --from=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f /uv /usr/local/bin/uv
