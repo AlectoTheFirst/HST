@@ -20,12 +20,12 @@ dependencies = [
   "ntc-templates>=9.4.0",
   # GHSA-r374-rxx8-8654 has no fix in paramiko 4.x.
   "paramiko>=5.1.0,<6",
-  "asyncssh>=2.24.1",
+  "asyncssh>=2.24.2",
   "pydantic>=2.14.4",
   "pydantic-settings>=2.16.3",
-  "httpx>=0.28",
+  "httpx>=0.29.0",
   "httpcore>=1.0.9,<2",  # Public network backend API for HTTPS over SSH jump hosts.
-  "typer>=0.29.2",
+  "typer>=0.29.3",
   "rich>=15.0",
   "pyyaml>=6.0.4",
 ]
@@ -48,12 +48,12 @@ app = [
   "pysaml2>=7.5.5",
   # override-dependencies in [tool.uv] has the same bound.
   "pyopenssl>=26.4",
-  "strawberry-graphql==0.341.2",
+  "strawberry-graphql==0.341.3",
 ]
 # The OpenRouter provider uses `openai`.
 agent = [
   "anthropic[bedrock]>=2.12.0",
-  "openai>=3.57.0",
+  "openai>=3.60.0",
 ]
 # dd needs these packages at runtime. `make symbolic-install` installs the dd wheel.
 symbolic = [
