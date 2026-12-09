@@ -134,7 +134,7 @@ services:
   neo4j:
     # Pinned to the 5.26 LTS line rather than `5-community`, which floats across
     # minor versions. Bump the pin explicitly.
-    image: docker.io/library/neo4j:5.26.33-community@sha256:51d0314ef86074f519003da8dd4daaa9fff72b8479672b742d7cab7f3064e3ed
+    image: docker.io/library/neo4j:5.26.34-community@sha256:0bf0ec1c55ca60ea3841fe33615921909b3dd355cd77c1f37ef121fb7192cc88
     environment:
       # Applied ONLY when /data is empty. On a volume that already holds a graph
       # the image skips it and the old password stays in force, so NEO4J_PASSWORD
@@ -230,7 +230,7 @@ services:
   # Runs the same image the stack runs, against the volume directly.
   backup-neo4j:
     profiles: ["backup"]
-    image: docker.io/library/neo4j:5.26.33-community@sha256:51d0314ef86074f519003da8dd4daaa9fff72b8479672b742d7cab7f3064e3ed
+    image: docker.io/library/neo4j:5.26.34-community@sha256:0bf0ec1c55ca60ea3841fe33615921909b3dd355cd77c1f37ef121fb7192cc88
     volumes:
       - "hst-neo4j-data:/data"
       - "./backups:/backups:U"
