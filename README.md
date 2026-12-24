@@ -1,5 +1,11 @@
 # HST
 
+### Development Status
+
+HST development is paused indefinitely and may resume in the future. HST has been superseded by its successor, rsim, which is now the primary focus of development.
+
+### What is HST
+
 HST is a digital twin mapper for enterprise networks. The twin is stored as a
 graph in Neo4j.
 
